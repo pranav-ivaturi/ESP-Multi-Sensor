@@ -312,9 +312,9 @@ void app_main(void)
     lora_uart_init();
     can_init();
     if (xTaskCreate(lora_command_receive_task, "lora_command_rx", 4096, NULL, 9, NULL) != pdPASS)
-        abort();
+        ESP_LOGE(TAG, "LoRa command receiver DISCONNECTED: task unavailable");
     ESP_LOGW(TAG, "Pod RYLR993 address=1; Pilot address=2; band=865 MHz; match radio parameters");
     if (xTaskCreate(telemetry_task, "telemetry_task", 6144, NULL, 8, NULL) != pdPASS)
-        abort();
+        ESP_LOGE(TAG, "Telemetry uplink DISCONNECTED: task unavailable");
     ESP_LOGI(TAG, "Ready: telemetry 0x500-0x50A and validated relay commands from LoRa source %d", PILOT_ADDRESS);
 }
