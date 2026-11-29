@@ -120,12 +120,12 @@ static bool can_rx_callback(twai_node_handle_t handle,
     return woken == pdTRUE;
 }
 
-static void can_init(void)
+static bool can_init(void)
 {
     can_queue = xQueueCreate(CAN_QUEUE_LEN, sizeof(can_msg_t));
     if (!can_queue) {
         ESP_LOGE(TAG, "CAN queue creation failed");
-        abort();
+        return false;
     }
 
     twai_onchip_node_config_t cfg = {
@@ -134,12 +134,16 @@ static void can_init(void)
         .bit_timing.bitrate = CAN_BITRATE,
         .tx_queue_depth = 4,
     };
-    ESP_ERROR_CHECK(twai_new_node_onchip(&cfg, &can_node));
+    esp_err_t err = twai_new_node_onchip(&cfg, &can_node);
+    if (err != ESP_OK) { ESP_LOGE(TAG, "CAN DISCONNECTED: %s", esp_err_to_name(err)); return false; }
     twai_event_callbacks_t cb = {.on_rx_done = can_rx_callback};
-    ESP_ERROR_CHECK(twai_node_register_event_callbacks(can_node, &cb, NULL));
-    ESP_ERROR_CHECK(twai_node_enable(can_node));
+    err = twai_node_register_event_callbacks(can_node, &cb, NULL);
+    if (err != ESP_OK) return false;
+    err = twai_node_enable(can_node);
+    if (err != ESP_OK) return false;
     ESP_LOGI(TAG, "CAN bridge: %d bps, TX=%d RX=%d, Master IDs 0x500-0x50A",
              CAN_BITRATE, CAN_TX_GPIO, CAN_RX_GPIO);
+    return true;
 }
 
 static bool lora_uart_init(void)
@@ -312,7 +316,7 @@ static void telemetry_task(void *arg)
 void app_main(void)
 {
     if (!lora_uart_init()) return;
-    can_init();
+    if (!can_init()) return;
     if (xTaskCreate(lora_command_receive_task, "lora_command_rx", 4096, NULL, 9, NULL) != pdPASS)
         ESP_LOGE(TAG, "LoRa command receiver DISCONNECTED: task unavailable");
     ESP_LOGW(TAG, "Pod RYLR993 address=1; Pilot address=2; band=865 MHz; match radio parameters");
