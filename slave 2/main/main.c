@@ -201,6 +201,7 @@ static i2c_master_dev_handle_t ads_dev = NULL;
 static i2c_master_dev_handle_t lidar_dev = NULL;
 
 static twai_node_handle_t can_node = NULL;
+static bool can_ready = false;
 
 static vl53l4cd_t lidar;
 static bool lidar_ready = false;
@@ -210,6 +211,8 @@ typedef struct {
 } relay_command_t;
 
 static QueueHandle_t relay_command_queue = NULL;
+static bool relay_ready = false;
+static bool relay_task_ready = false;
 static volatile bool relay_requested = false;
 static volatile bool relay_output_on = false;
 static volatile uint8_t relay_faults = 0;
@@ -277,7 +280,6 @@ static bool i2c_init(void)
             ADS1113_ADDRESS
         );
     }
-    return true;
     else
     {
         ESP_LOGE(
@@ -286,6 +288,7 @@ static bool i2c_init(void)
             ADS1113_ADDRESS
         );
     }
+    return true;
 }
 
 
@@ -359,6 +362,7 @@ static bool relay_feedback_closed(void)
 
 static bool relay_init(void)
 {
+    relay_ready = false;
     const gpio_config_t driver_cfg = {
         .pin_bit_mask = 1ULL << RELAY_DRIVER_GPIO,
         .mode = GPIO_MODE_OUTPUT,
@@ -373,10 +377,12 @@ static bool relay_init(void)
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
-    if (gpio_config(&driver_cfg) != ESP_OK || gpio_config(&feedback_cfg) != ESP_OK) return false;
-    relay_set_output(false); /* Safe state before CAN is initialized. */
+    if (gpio_config(&driver_cfg) != ESP_OK) return false;
+    relay_set_output(false); /* Safe state even if later setup fails. */
+    if (gpio_config(&feedback_cfg) != ESP_OK) return false;
     relay_command_queue = xQueueCreate(8, sizeof(relay_command_t));
     if (relay_command_queue == NULL) return false;
+    relay_ready = true;
     return true;
 }
 
@@ -391,6 +397,8 @@ static bool relay_can_rx_callback(twai_node_handle_t handle,
     if (twai_node_receive_from_isr(handle, &frame) != ESP_OK)
         return false;
     if (frame.header.ide || frame.header.id != CAN_ID_RELAY_COMMAND)
+        return false;
+    if (!relay_ready || !relay_task_ready || relay_command_queue == NULL)
         return false;
     BaseType_t woken = pdFALSE;
     (void)xQueueSendFromISR(relay_command_queue, &command, &woken);
@@ -426,6 +434,8 @@ static void relay_accept_command(const relay_command_t *command)
 
 static esp_err_t can_send_relay_status(void)
 {
+    if (!can_ready || !relay_ready)
+        return ESP_ERR_INVALID_STATE;
     uint8_t data[8] = {0};
     bool feedback = relay_feedback_closed();
     TickType_t now = xTaskGetTickCount();
@@ -657,6 +667,7 @@ static esp_err_t ads1113_read_voltage(
 
 static bool can_init(void)
 {
+    can_ready = false;
     twai_onchip_node_config_t config = {
         .io_cfg.tx = CAN_TX_GPIO,
         .io_cfg.rx = CAN_RX_GPIO,
@@ -713,6 +724,7 @@ static bool can_init(void)
         TAG,
         "CAN encoding: BIG-ENDIAN"
     );
+    can_ready = true;
     return true;
 }
 
@@ -759,6 +771,8 @@ static esp_err_t can_send_ads1113(
     uint16_t packet_counter
 )
 {
+    if (!can_ready)
+        return ESP_ERR_INVALID_STATE;
     uint16_t adc_mv;
     uint16_t input_mv;
 
@@ -933,6 +947,8 @@ static esp_err_t can_send_ads1113(
 
 static esp_err_t can_send_lidar(int distance_mm, uint16_t packet_counter)
 {
+    if (!can_ready)
+        return ESP_ERR_INVALID_STATE;
     static uint8_t data[8];
 
     write_be16(&data[0], (uint16_t)(int16_t)distance_mm);
@@ -996,8 +1012,16 @@ void app_main(void)
 
     if (!can_init()) ESP_LOGE(TAG, "CAN DISCONNECTED; continuing local sensor tests");
 
-    if (xTaskCreate(relay_control_task, "relay_control", 3072, NULL, 9, NULL) != pdPASS)
-        ESP_LOGE(TAG, "Relay control task DISCONNECTED; relay remains off");
+    if (relay_ready && can_ready) {
+        if (xTaskCreate(relay_control_task, "relay_control", 3072, NULL, 9, NULL) == pdPASS) {
+            relay_task_ready = true;
+        } else {
+            relay_set_output(false);
+            ESP_LOGE(TAG, "Relay control task DISCONNECTED; relay remains off");
+        }
+    } else {
+        ESP_LOGE(TAG, "Relay control unavailable; relay remains off");
+    }
 
 
     int16_t raw = 0;

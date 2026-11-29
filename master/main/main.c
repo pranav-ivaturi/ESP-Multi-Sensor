@@ -514,7 +514,6 @@ static bool can_init(void)
         TAG,
         "CAN initialized"
     );
-    return true;
 
     ESP_LOGI(
         TAG,
@@ -533,6 +532,7 @@ static bool can_init(void)
         "CAN RX      : GPIO %d",
         CAN_RX_GPIO
     );
+    return true;
 }
 
 
@@ -1325,4 +1325,3 @@ void app_main(void)
         "Waiting for Slave 1, Slave 2, Slave 3 and Slave 4..."
     );
 }
-

@@ -502,6 +502,7 @@ static bool init_hall(void)
 
     hall_ok = true;
     ESP_LOGI(TAG, "Hall sensor ready (A0 on GPIO34, D0 on GPIO27)");
+    return true;
 }
 
 /* ============================================================
@@ -632,4 +633,3 @@ void app_main(void)
         vTaskDelay(pdMS_TO_TICKS(LOOP_PERIOD_MS));
     }
 }
-    return true;

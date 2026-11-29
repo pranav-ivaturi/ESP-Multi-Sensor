@@ -1,46 +1,37 @@
-# ESP32 Slave 1 — full multi-sensor firmware
+# ESP Multi Sensor — Slave 1
 
-Slave 1 keeps the complete production sensor layout active:
+ESP32-WROOM-32 sensor node for an ICM-42688 IMU, two MAX31865/PT100 channels, and analog/digital Hall sensing. It publishes measurements to the shared CAN/TWAI bus every 50 ms (20 Hz).
 
-- ICM-42688 IMU (I²C)
-- HW-484 Hall sensor, A0 and D0
-- MAX31865 + PT100 #1 (SPI, CS GPIO 15)
-- MAX31865 + PT100 #2 (SPI, CS GPIO 13)
-- CAN/TWAI telemetry at 500 kbit/s
+## Pins and buses
 
-## Missing-hardware behavior
+| Function | ESP32 pins | Notes |
+| --- | --- | --- |
+| ICM-42688 I²C | SDA 21, SCL 22 | 400 kHz; address `0x68` |
+| MAX31865 #1 SPI | SCK 18, MOSI 23, MISO 19, CS 15 | PT100 input |
+| MAX31865 #2 SPI | SCK 18, MOSI 23, MISO 19, CS 13 | PT100 input |
+| Hall analog / digital | GPIO 34 / GPIO 27 | GPIO 34 is ADC1 channel 6 |
+| CAN/TWAI | TX 5, RX 4 | 500 kbit/s; external transceiver required |
 
-Every subsystem starts independently. A failed IMU, Hall, SPI/MAX31865, PT100 probe, or CAN setup is logged as unavailable while the rest of the node continues running.
+Do not drive GPIO 34 above 3.3 V. Use a 3.3 V-compatible CAN transceiver, shared ground, and 120 Ω termination only at both physical bus ends.
 
-- Missing or faulty PT100 probes are shown as `PT100-1:DISCONNECTED` or `PT100-2:DISCONNECTED`; their CAN temperature fields are set to zero and the status bits are clear.
-- The MAX31865 interface boards are still initialized independently so a second board can simply be connected later.
-- CAN is always initialized and frames are sent when a transceiver and another bus node are present. Without them, serial data continues and CAN reports an error/disconnected condition.
-- Live IMU and Hall readings continue regardless of RTD or CAN state.
+## CAN protocol
 
-## Pin map
+All frames are standard 11-bit Classical CAN, eight bytes, and big-endian.
 
-| Function | GPIO |
-|---|---:|
-| ICM-42688 SDA / SCL | 21 / 22 |
-| Hall A0 / D0 | 34 / 27 |
-| MAX31865 CLK / MOSI / MISO | 18 / 23 / 19 |
-| MAX31865 #1 CS / #2 CS | 15 / 13 |
-| CAN TX / RX | 5 / 4 |
+| ID | Payload |
+| --- | --- |
+| `0x100` | ICM acceleration X/Y/Z (`int16`) and sequence (`uint16`) |
+| `0x101` | ICM gyroscope X/Y/Z (`int16`) and Hall ADC (`uint16`) |
+| `0x102` | Two temperatures ×100 (`int16`), Hall digital state, two RTD faults, status |
 
-All sensors require a common ground and 3.3 V-safe signal levels. GPIO 15 is a boot-strapping pin; disconnect its CS lead while resetting if it prevents boot.
+## Build and flash
 
-## Example serial output
+From this directory in an ESP-IDF v6 environment:
 
-```text
-#42 | A:12,-8,2041 | G:3,-1,0 | PT100-1:DISCONNECTED (F:0x68) | PT100-2:DISCONNECTED (F:0xFF) | Hall:1902 (+2) D0:1 | IMU:ok Hall:ok CAN:DISCONNECTED
-```
-
-When a PT100 is connected and fault-free its status becomes `connected`; its CAN temperature field contains Celsius × 100. CAN reports `ok` only when all three frames queue successfully.
-
-## Build
-
-```bash
+```powershell
 idf.py set-target esp32
 idf.py build
-idf.py -p <PORT> flash monitor
+idf.py -p COMx flash monitor
 ```
+
+Replace `COMx` with the board port. `Ctrl + ]` exits the monitor. Build success does not verify sensors or CAN hardware.

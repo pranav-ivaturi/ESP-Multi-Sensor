@@ -32,6 +32,7 @@ static uint32_t radio_samples;
 static volatile bool gui_relay_requested;
 static volatile TickType_t gui_relay_last_command;
 static uint16_t gui_relay_sequence;
+static volatile bool relay_bridge_ready;
 
 static uint16_t crc16_ccitt_false(const uint8_t *p, size_t n)
 {
@@ -99,6 +100,10 @@ static void gui_relay_command_task(void *arg)
     (void)arg;
     char line[32];
     while (fgets(line, sizeof(line), stdin) != NULL) {
+        if (!relay_bridge_ready) {
+            printf("{\"type\":\"relay_command\",\"accepted\":false,\"reason\":\"relay_bridge_unavailable\"}\n");
+            continue;
+        }
         if (strcmp(line, "RELAY,1\n") == 0 || strcmp(line, "RELAY,ON\n") == 0) {
             gui_relay_requested = true;
             gui_relay_last_command = xTaskGetTickCount();
@@ -355,7 +360,10 @@ void app_main(void)
     printf("{\"type\":\"info\",\"message\":\"JSON on USB serial; Pilot RYLR993 address=2; expected pod source=1\"}\n");
     if (xTaskCreate(receive_task, "lora_rx", 6144, NULL, 8, NULL) != pdPASS)
         printf("{\"type\":\"status\",\"lora\":\"DISCONNECTED\",\"reason\":\"rx_task\"}\n");
-    if (xTaskCreate(gui_relay_command_task, "gui_relay", 4096, NULL, 8, NULL) != pdPASS ||
-        xTaskCreate(relay_keepalive_task, "relay_keepalive", 3072, NULL, 9, NULL) != pdPASS)
+    bool gui_task_started = xTaskCreate(gui_relay_command_task, "gui_relay", 4096, NULL, 8, NULL) == pdPASS;
+    bool keepalive_task_started = gui_task_started &&
+        xTaskCreate(relay_keepalive_task, "relay_keepalive", 3072, NULL, 9, NULL) == pdPASS;
+    relay_bridge_ready = gui_task_started && keepalive_task_started;
+    if (!relay_bridge_ready)
         printf("{\"type\":\"status\",\"relay_bridge\":\"DISCONNECTED\",\"reason\":\"task\"}\n");
 }

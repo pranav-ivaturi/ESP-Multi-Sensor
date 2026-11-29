@@ -49,6 +49,7 @@ static volatile uint32_t can_rx_count, can_queue_drops;
 static uint32_t radio_seq, radio_ok, radio_fail;
 static uint16_t last_relay_sequence;
 static bool have_relay_sequence;
+static bool lora_ready;
 
 static bool is_master_telemetry_id(uint32_t id)
 {
@@ -303,7 +304,8 @@ static void telemetry_task(void *arg)
             n = 1;
             while (n < BATCH_MAX && xQueueReceive(can_queue, &batch[n], 0) == pdTRUE)
                 n++;
-            (void)send_batch(batch, n);
+            if (lora_ready)
+                (void)send_batch(batch, n);
         } else {
             vTaskDelay(pdMS_TO_TICKS(10));
         }
@@ -315,12 +317,17 @@ static void telemetry_task(void *arg)
 
 void app_main(void)
 {
-    if (!lora_uart_init()) return;
-    if (!can_init()) return;
-    if (xTaskCreate(lora_command_receive_task, "lora_command_rx", 4096, NULL, 9, NULL) != pdPASS)
+    lora_ready = lora_uart_init();
+    if (!lora_ready)
+        ESP_LOGW(TAG, "LoRa uplink and relay commands are unavailable; CAN diagnostics remain active");
+    if (!can_init()) {
+        ESP_LOGE(TAG, "CAN bridge unavailable; telemetry remains offline");
+        return;
+    }
+    if (lora_ready && xTaskCreate(lora_command_receive_task, "lora_command_rx", 4096, NULL, 9, NULL) != pdPASS)
         ESP_LOGE(TAG, "LoRa command receiver DISCONNECTED: task unavailable");
     ESP_LOGW(TAG, "Pod RYLR993 address=1; Pilot address=2; band=865 MHz; match radio parameters");
     if (xTaskCreate(telemetry_task, "telemetry_task", 6144, NULL, 8, NULL) != pdPASS)
         ESP_LOGE(TAG, "Telemetry uplink DISCONNECTED: task unavailable");
-    ESP_LOGI(TAG, "Ready: telemetry 0x500-0x50A and validated relay commands from LoRa source %d", PILOT_ADDRESS);
+    ESP_LOGI(TAG, "Ready: CAN telemetry 0x500-0x50A%s", lora_ready ? " with LoRa uplink" : "; LoRa offline");
 }
