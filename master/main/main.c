@@ -438,7 +438,7 @@ static bool can_rx_callback(
  * CAN INITIALIZATION
  * ============================================================ */
 
-static void can_init(void)
+static bool can_init(void)
 {
     /*
      * Create receive queue first.
@@ -458,7 +458,7 @@ static void can_init(void)
             "Failed to create CAN RX queue"
         );
 
-        abort();
+        return false;
     }
 
 
@@ -484,12 +484,8 @@ static void can_init(void)
     };
 
 
-    ESP_ERROR_CHECK(
-        twai_new_node_onchip(
-            &config,
-            &can_node
-        )
-    );
+    esp_err_t err = twai_new_node_onchip(&config, &can_node);
+    if (err != ESP_OK) { ESP_LOGE(TAG, "CAN DISCONNECTED: %s", esp_err_to_name(err)); return false; }
 
 
     /*
@@ -502,30 +498,23 @@ static void can_init(void)
     };
 
 
-    ESP_ERROR_CHECK(
-        twai_node_register_event_callbacks(
-            can_node,
-            &callbacks,
-            NULL
-        )
-    );
+    err = twai_node_register_event_callbacks(can_node, &callbacks, NULL);
+    if (err != ESP_OK) { ESP_LOGE(TAG, "CAN callback unavailable: %s", esp_err_to_name(err)); return false; }
 
 
     /*
      * Enable CAN controller.
      */
 
-    ESP_ERROR_CHECK(
-        twai_node_enable(
-            can_node
-        )
-    );
+    err = twai_node_enable(can_node);
+    if (err != ESP_OK) { ESP_LOGE(TAG, "CAN enable failed: %s", esp_err_to_name(err)); return false; }
 
 
     ESP_LOGI(
         TAG,
         "CAN initialized"
     );
+    return true;
 
     ESP_LOGI(
         TAG,
@@ -1283,7 +1272,10 @@ void app_main(void)
      * Initialize CAN.
      */
 
-    can_init();
+    if (!can_init()) {
+        ESP_LOGE(TAG, "CAN DISCONNECTED; Master remains offline until CAN startup is fixed");
+        return;
+    }
 
 
     /*
@@ -1333,3 +1325,4 @@ void app_main(void)
         "Waiting for Slave 1, Slave 2, Slave 3 and Slave 4..."
     );
 }
+
