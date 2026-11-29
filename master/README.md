@@ -10,6 +10,22 @@ ESP32-WROOM-32 coordinator for the four sensor nodes. It receives recognised sen
 
 Use a 3.3 V-compatible transceiver, common ground, and 120 Ω termination only at the two physical bus ends. Frames use standard 11-bit Classical CAN, eight-byte payloads, and big-endian multi-byte fields.
 
+## Wire-by-wire hardware guide
+
+Disconnect power while wiring. GPIO numbers are the ESP32 GPIO labels. The master has no sensors wired directly to it in this firmware; connect it to the shared CAN bus through an external transceiver.
+
+| From | To | Purpose |
+| --- | --- | --- |
+| ESP32 GPIO 5 | Transceiver TXD / D | Transmit logic |
+| Transceiver RXD / R | ESP32 GPIO 4 | Receive logic |
+| Transceiver GND | ESP32 GND and appropriate bus reference ground | Common reference |
+| Transceiver VCC | Supply specified for that transceiver | Power |
+| Transceiver CANH | Shared bus CANH | CAN high |
+| Transceiver CANL | Shared bus CANL | CAN low |
+| ESP32 USB | Computer USB | Flashing, power and serial monitor, subject to board power design |
+
+Use a transceiver with 3.3 V-compatible logic and set any enable/standby pins according to its documentation. Connect the slave and telemetry transceivers to the same CANH and CANL pair. Fit 120 Ω across the pair at each physical end of the whole bus, including any already fitted resistors, not at every node. Verify grounding and isolation for the actual installation. The bus bitrate is 500 kbit/s.
+
 ## Frame routing
 
 | Node input IDs | Master telemetry IDs |

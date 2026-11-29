@@ -35,3 +35,7 @@ Replace `COMx` with the board's serial port. Use `Ctrl + ]` to leave the monitor
 The relay command route is Pilot → Telemetry (`0x600`) → Master (`0x610`) → Slave 2. Commands are sequence- and checksum-checked; GUI keepalives expire and Slave 2 opens the relay when its command timeout is reached. This is a firmware control path, not a substitute for independent hardware safety interlocks.
 
 Each node README documents its exact pins, protocol, and behavior.
+
+## Hardware wiring guides
+
+For wire-by-wire connections, open the README for the board you are assembling: [Slave 1](slave%201/README.md), [Slave 2](slave%202/README.md), [Slave 3](slave%203/README.md), [Slave 4](slave%204/README.md), [Master](master/README.md), [Telemetry](telemetry/README.md), or [Pilot](pilot/README.md). Each guide identifies the firmware's GPIOs and both ends of the connections. Breakout-board pinouts, probe terminals, relay circuitry and radio settings depend on the exact hardware and must be checked against those devices before powering them.
