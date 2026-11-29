@@ -130,7 +130,7 @@ static void relay_keepalive_task(void *arg)
     }
 }
 
-static void uart_init(void)
+static bool uart_init(void)
 {
     const uart_config_t c = {
         .baud_rate = LORA_BAUD,
@@ -140,10 +140,12 @@ static void uart_init(void)
         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
         .source_clk = UART_SCLK_DEFAULT,
     };
-    ESP_ERROR_CHECK(uart_driver_install(LORA_UART, 4096, 2048, 0, NULL, 0));
-    ESP_ERROR_CHECK(uart_param_config(LORA_UART, &c));
-    ESP_ERROR_CHECK(uart_set_pin(LORA_UART, LORA_TX_GPIO, LORA_RX_GPIO,
-                                 UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+    esp_err_t err = uart_driver_install(LORA_UART, 4096, 2048, 0, NULL, 0);
+    if (err == ESP_OK) err = uart_param_config(LORA_UART, &c);
+    if (err == ESP_OK) err = uart_set_pin(LORA_UART, LORA_TX_GPIO, LORA_RX_GPIO,
+                                          UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+    if (err != ESP_OK) { printf("{\"type\":\"status\",\"lora\":\"DISCONNECTED\"}\n"); return false; }
+    return true;
 }
 
 static void emit_raw_can(uint32_t id, uint8_t len, const uint8_t data[8])
@@ -348,7 +350,7 @@ static void receive_task(void *arg)
 
 void app_main(void)
 {
-    uart_init();
+    if (!uart_init()) return;
     printf("{\"type\":\"boot\",\"device\":\"LoopMIT Pilot telemetry receiver\"}\n");
     printf("{\"type\":\"info\",\"message\":\"JSON on USB serial; Pilot RYLR993 address=2; expected pod source=1\"}\n");
     if (xTaskCreate(receive_task, "lora_rx", 6144, NULL, 8, NULL) != pdPASS)
