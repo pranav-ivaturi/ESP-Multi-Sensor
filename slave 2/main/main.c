@@ -226,7 +226,7 @@ static TickType_t relay_energized_at = 0;
  * I2C INITIALIZATION
  * ============================================================ */
 
-static void i2c_init(void)
+static bool i2c_init(void)
 {
     i2c_master_bus_config_t bus_config = {
         .i2c_port = I2C_PORT,
@@ -237,12 +237,8 @@ static void i2c_init(void)
         .flags.enable_internal_pullup = true,
     };
 
-    ESP_ERROR_CHECK(
-        i2c_new_master_bus(
-            &bus_config,
-            &i2c_bus
-        )
-    );
+    esp_err_t err = i2c_new_master_bus(&bus_config, &i2c_bus);
+    if (err != ESP_OK) { ESP_LOGE(TAG, "I2C bus DISCONNECTED: %s", esp_err_to_name(err)); return false; }
 
 
     i2c_device_config_t dev_config = {
@@ -252,13 +248,8 @@ static void i2c_init(void)
     };
 
 
-    ESP_ERROR_CHECK(
-        i2c_master_bus_add_device(
-            i2c_bus,
-            &dev_config,
-            &ads_dev
-        )
-    );
+    err = i2c_master_bus_add_device(i2c_bus, &dev_config, &ads_dev);
+    if (err != ESP_OK) { ESP_LOGE(TAG, "ADS1113 DISCONNECTED: %s", esp_err_to_name(err)); return false; }
 
 
     ESP_LOGI(
@@ -286,6 +277,7 @@ static void i2c_init(void)
             ADS1113_ADDRESS
         );
     }
+    return true;
     else
     {
         ESP_LOGE(
@@ -312,8 +304,8 @@ static void lidar_i2c_init(void)
         .scl_speed_hz = I2C_FREQUENCY,
     };
 
-    ESP_ERROR_CHECK(i2c_master_bus_add_device(i2c_bus, &device_config,
-                                               &lidar_dev));
+    esp_err_t add_err = i2c_master_bus_add_device(i2c_bus, &device_config, &lidar_dev);
+    if (add_err != ESP_OK) { ESP_LOGE(TAG, "VL53L4CD DISCONNECTED: %s", esp_err_to_name(add_err)); return; }
 
     esp_err_t err = vl53l4cd_init(&lidar, lidar_dev);
     if (err == ESP_OK) {
@@ -1002,8 +994,7 @@ void app_main(void)
      * Initialize I2C
      * -------------------------------------------------------- */
 
-    i2c_init();
-    lidar_i2c_init();
+    if (i2c_init()) lidar_i2c_init();
 
 
     /* --------------------------------------------------------
@@ -1013,7 +1004,7 @@ void app_main(void)
     can_init();
 
     if (xTaskCreate(relay_control_task, "relay_control", 3072, NULL, 9, NULL) != pdPASS)
-        abort();
+        ESP_LOGE(TAG, "Relay control task DISCONNECTED; relay remains off");
 
 
     int16_t raw = 0;
