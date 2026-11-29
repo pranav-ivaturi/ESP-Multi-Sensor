@@ -182,9 +182,12 @@ static i2c_master_dev_handle_t lidar_handle;
 static adc_oneshot_unit_handle_t adc_handle;
 static adc_cali_handle_t         adc_cali_handle;
 static bool                      adc_calibrated;
+static bool                      pressure_ready;
 
 static uint8_t lidar_stop_var;
 static bool    lidar_ready;
+static bool    temp1_ready;
+static bool    temp2_ready;
 
 static twai_node_handle_t can_node;
 static bool               can_ok = false;
@@ -204,7 +207,8 @@ static void i2c_init(void)
         .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = true,
     };
-    ESP_ERROR_CHECK(i2c_new_master_bus(&bus0_cfg, &i2c_bus0));
+    esp_err_t err0 = i2c_new_master_bus(&bus0_cfg, &i2c_bus0);
+    if (err0 != ESP_OK) ESP_LOGE(TAG, "I2C bus 0 DISCONNECTED: %s", esp_err_to_name(err0));
 
     /* ---------- Bus 1 ---------- */
     i2c_master_bus_config_t bus1_cfg = {
@@ -215,7 +219,8 @@ static void i2c_init(void)
         .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = true,
     };
-    ESP_ERROR_CHECK(i2c_new_master_bus(&bus1_cfg, &i2c_bus1));
+    esp_err_t err1 = i2c_new_master_bus(&bus1_cfg, &i2c_bus1);
+    if (err1 != ESP_OK) ESP_LOGE(TAG, "I2C bus 1 DISCONNECTED: %s", esp_err_to_name(err1));
 
     /* ---------- GY-906 #1 on bus 0 ---------- */
     i2c_device_config_t t1_cfg = {
@@ -223,7 +228,8 @@ static void i2c_init(void)
         .device_address = TEMP1_ADDR,
         .scl_speed_hz = 100000,     /* MLX90614 max is 100 kHz */
     };
-    ESP_ERROR_CHECK(i2c_master_bus_add_device(i2c_bus0, &t1_cfg, &temp1_handle));
+    if (err0 == ESP_OK && i2c_master_bus_add_device(i2c_bus0, &t1_cfg, &temp1_handle) == ESP_OK) temp1_ready = true;
+    else ESP_LOGE(TAG, "GY-906 #1 DISCONNECTED");
 
     /* ---------- VL53L0X on bus 0 ---------- */
     i2c_device_config_t lidar_cfg = {
@@ -231,7 +237,7 @@ static void i2c_init(void)
         .device_address = VL53_ADDR,
         .scl_speed_hz = 100000,     /* kept at 100 kHz to match the slower MLX on the same bus */
     };
-    ESP_ERROR_CHECK(i2c_master_bus_add_device(i2c_bus0, &lidar_cfg, &lidar_handle));
+    if (err0 != ESP_OK || i2c_master_bus_add_device(i2c_bus0, &lidar_cfg, &lidar_handle) != ESP_OK) ESP_LOGE(TAG, "VL53L0X DISCONNECTED");
 
     /* ---------- GY-906 #2 on bus 1 ---------- */
     i2c_device_config_t t2_cfg = {
@@ -239,7 +245,8 @@ static void i2c_init(void)
         .device_address = TEMP2_ADDR,
         .scl_speed_hz = 100000,
     };
-    ESP_ERROR_CHECK(i2c_master_bus_add_device(i2c_bus1, &t2_cfg, &temp2_handle));
+    if (err1 == ESP_OK && i2c_master_bus_add_device(i2c_bus1, &t2_cfg, &temp2_handle) == ESP_OK) temp2_ready = true;
+    else ESP_LOGE(TAG, "GY-906 #2 DISCONNECTED");
 }
 
 /* ============================================================
@@ -414,15 +421,14 @@ static void pressure_init(void)
     adc_oneshot_unit_init_cfg_t unit_cfg = {
         .unit_id = ADC_UNIT_1,
     };
-    ESP_ERROR_CHECK(adc_oneshot_new_unit(&unit_cfg, &adc_handle));
+    if (adc_oneshot_new_unit(&unit_cfg, &adc_handle) != ESP_OK) { ESP_LOGE(TAG, "Pressure ADC DISCONNECTED"); return; }
 
     adc_oneshot_chan_cfg_t chan_cfg = {
         .bitwidth = ADC_BITWIDTH_DEFAULT,
         .atten = ADC_ATTEN_DB_12,
     };
-    ESP_ERROR_CHECK(adc_oneshot_config_channel(adc_handle,
-                                               PRESSURE_ADC_CHANNEL,
-                                               &chan_cfg));
+    if (adc_oneshot_config_channel(adc_handle, PRESSURE_ADC_CHANNEL, &chan_cfg) != ESP_OK) { ESP_LOGE(TAG, "Pressure sensor DISCONNECTED"); return; }
+    pressure_ready = true;
 
     /* Factory calibration improves accuracy, especially near 3 V. */
     adc_cali_line_fitting_config_t cali_cfg = {
@@ -442,6 +448,7 @@ static void pressure_init(void)
 /* Returns pressure in Pa, or -1 on ADC error. */
 static float pressure_read(void)
 {
+    if (!pressure_ready) return -1.0f;
     int sum = 0;
 
     /* Average several samples to reduce ADC noise */
@@ -493,9 +500,12 @@ static void probe_device(i2c_master_bus_handle_t bus, uint8_t addr,
 static void check_sensors(void)
 {
     ESP_LOGI(TAG, "Checking sensors...");
-    probe_device(i2c_bus0, TEMP1_ADDR, "GY-906 #1 (bus 0)");
-    probe_device(i2c_bus1, TEMP2_ADDR, "GY-906 #2 (bus 1)");
-    probe_device(i2c_bus0, VL53_ADDR,  "VL53L0X   (bus 0)");
+    if (temp1_ready) probe_device(i2c_bus0, TEMP1_ADDR, "GY-906 #1 (bus 0)");
+    else ESP_LOGW(TAG, "GY-906 #1: DISCONNECTED");
+    if (temp2_ready) probe_device(i2c_bus1, TEMP2_ADDR, "GY-906 #2 (bus 1)");
+    else ESP_LOGW(TAG, "GY-906 #2: DISCONNECTED");
+    if (lidar_handle) probe_device(i2c_bus0, VL53_ADDR, "VL53L0X (bus 0)");
+    else ESP_LOGW(TAG, "VL53L0X: DISCONNECTED");
 }
 
 /* ============================================================
@@ -585,7 +595,7 @@ void app_main(void)
 
     /* VL53L0X: verify model ID, then initialise */
     uint8_t model_id = 0;
-    if (lidar_read8(0xC0, &model_id) == ESP_OK && model_id == 0xEE) {
+    if (lidar_handle && lidar_read8(0xC0, &model_id) == ESP_OK && model_id == 0xEE) {
         if (lidar_init() == ESP_OK) {
             lidar_ready = true;
             ESP_LOGI(TAG, "VL53L0X initialised");
@@ -616,8 +626,8 @@ void app_main(void)
         float t1_amb = 0, t1_obj = 0;
         float t2_amb = 0, t2_obj = 0;
 
-        bool t1_ok = read_temperature(temp1_handle, &t1_amb, &t1_obj);
-        bool t2_ok = read_temperature(temp2_handle, &t2_amb, &t2_obj);
+        bool t1_ok = temp1_ready && read_temperature(temp1_handle, &t1_amb, &t1_obj);
+        bool t2_ok = temp2_ready && read_temperature(temp2_handle, &t2_amb, &t2_obj);
 
         int   distance_mm = lidar_read_distance();
         float pressure_pa = pressure_read();
