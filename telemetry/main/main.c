@@ -142,7 +142,7 @@ static void can_init(void)
              CAN_BITRATE, CAN_TX_GPIO, CAN_RX_GPIO);
 }
 
-static void lora_uart_init(void)
+static bool lora_uart_init(void)
 {
     const uart_config_t c = {
         .baud_rate = LORA_BAUD,
@@ -152,10 +152,12 @@ static void lora_uart_init(void)
         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
         .source_clk = UART_SCLK_DEFAULT,
     };
-    ESP_ERROR_CHECK(uart_driver_install(LORA_UART, 2048, 2048, 0, NULL, 0));
-    ESP_ERROR_CHECK(uart_param_config(LORA_UART, &c));
-    ESP_ERROR_CHECK(uart_set_pin(LORA_UART, LORA_TX_GPIO, LORA_RX_GPIO,
-                                 UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+    esp_err_t err = uart_driver_install(LORA_UART, 2048, 2048, 0, NULL, 0);
+    if (err == ESP_OK) err = uart_param_config(LORA_UART, &c);
+    if (err == ESP_OK) err = uart_set_pin(LORA_UART, LORA_TX_GPIO, LORA_RX_GPIO,
+                                          UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+    if (err != ESP_OK) { ESP_LOGE(TAG, "LoRa UART DISCONNECTED: %s", esp_err_to_name(err)); return false; }
+    return true;
 }
 
 /* GUI/Pilot command: LC1,<sequence>,<0|1>*<CRC16>. Only LoRa source 2 is accepted. */
@@ -309,7 +311,7 @@ static void telemetry_task(void *arg)
 
 void app_main(void)
 {
-    lora_uart_init();
+    if (!lora_uart_init()) return;
     can_init();
     if (xTaskCreate(lora_command_receive_task, "lora_command_rx", 4096, NULL, 9, NULL) != pdPASS)
         ESP_LOGE(TAG, "LoRa command receiver DISCONNECTED: task unavailable");
