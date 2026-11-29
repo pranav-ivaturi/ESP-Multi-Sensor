@@ -357,7 +357,7 @@ static bool relay_feedback_closed(void)
     return gpio_get_level(RELAY_FEEDBACK_GPIO) == RELAY_ACTIVE_LEVEL;
 }
 
-static void relay_init(void)
+static bool relay_init(void)
 {
     const gpio_config_t driver_cfg = {
         .pin_bit_mask = 1ULL << RELAY_DRIVER_GPIO,
@@ -373,12 +373,11 @@ static void relay_init(void)
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
-    ESP_ERROR_CHECK(gpio_config(&driver_cfg));
-    ESP_ERROR_CHECK(gpio_config(&feedback_cfg));
+    if (gpio_config(&driver_cfg) != ESP_OK || gpio_config(&feedback_cfg) != ESP_OK) return false;
     relay_set_output(false); /* Safe state before CAN is initialized. */
     relay_command_queue = xQueueCreate(8, sizeof(relay_command_t));
-    if (relay_command_queue == NULL)
-        abort();
+    if (relay_command_queue == NULL) return false;
+    return true;
 }
 
 static bool relay_can_rx_callback(twai_node_handle_t handle,
@@ -656,7 +655,7 @@ static esp_err_t ads1113_read_voltage(
  * CAN INITIALIZATION
  * ============================================================ */
 
-static void can_init(void)
+static bool can_init(void)
 {
     twai_onchip_node_config_t config = {
         .io_cfg.tx = CAN_TX_GPIO,
@@ -668,31 +667,24 @@ static void can_init(void)
     };
 
 
-    ESP_ERROR_CHECK(
-        twai_new_node_onchip(
-            &config,
-            &can_node
-        )
-    );
+    esp_err_t err = twai_new_node_onchip(&config, &can_node);
+    if (err != ESP_OK) { ESP_LOGE(TAG, "CAN DISCONNECTED: %s", esp_err_to_name(err)); return false; }
 
     twai_event_callbacks_t callbacks = {
         .on_rx_done = relay_can_rx_callback,
     };
-    ESP_ERROR_CHECK(twai_node_register_event_callbacks(can_node, &callbacks, NULL));
+    err = twai_node_register_event_callbacks(can_node, &callbacks, NULL);
+    if (err != ESP_OK) { ESP_LOGE(TAG, "CAN callback unavailable: %s", esp_err_to_name(err)); return false; }
 
 
-    ESP_ERROR_CHECK(
-        twai_node_enable(
-            can_node
-        )
-    );
+    err = twai_node_enable(can_node);
+    if (err != ESP_OK) { ESP_LOGE(TAG, "CAN enable failed: %s", esp_err_to_name(err)); return false; }
 
 
     ESP_LOGI(
         TAG,
         "CAN initialized"
     );
-
     ESP_LOGI(
         TAG,
         "CAN TX GPIO : %d",
@@ -721,6 +713,7 @@ static void can_init(void)
         TAG,
         "CAN encoding: BIG-ENDIAN"
     );
+    return true;
 }
 
 
@@ -988,7 +981,7 @@ void app_main(void)
 
 
     /* The relay driver is held OFF before any communications start. */
-    relay_init();
+    if (!relay_init()) ESP_LOGE(TAG, "Relay DISCONNECTED; relay stays off");
 
     /* --------------------------------------------------------
      * Initialize I2C
@@ -1001,7 +994,7 @@ void app_main(void)
      * Initialize CAN
      * -------------------------------------------------------- */
 
-    can_init();
+    if (!can_init()) ESP_LOGE(TAG, "CAN DISCONNECTED; continuing local sensor tests");
 
     if (xTaskCreate(relay_control_task, "relay_control", 3072, NULL, 9, NULL) != pdPASS)
         ESP_LOGE(TAG, "Relay control task DISCONNECTED; relay remains off");
