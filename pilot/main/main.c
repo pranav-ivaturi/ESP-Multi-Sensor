@@ -352,8 +352,8 @@ void app_main(void)
     printf("{\"type\":\"boot\",\"device\":\"LoopMIT Pilot telemetry receiver\"}\n");
     printf("{\"type\":\"info\",\"message\":\"JSON on USB serial; Pilot RYLR993 address=2; expected pod source=1\"}\n");
     if (xTaskCreate(receive_task, "lora_rx", 6144, NULL, 8, NULL) != pdPASS)
-        abort();
+        printf("{\"type\":\"status\",\"lora\":\"DISCONNECTED\",\"reason\":\"rx_task\"}\n");
     if (xTaskCreate(gui_relay_command_task, "gui_relay", 4096, NULL, 8, NULL) != pdPASS ||
         xTaskCreate(relay_keepalive_task, "relay_keepalive", 3072, NULL, 9, NULL) != pdPASS)
-        abort();
+        printf("{\"type\":\"status\",\"relay_bridge\":\"DISCONNECTED\",\"reason\":\"task\"}\n");
 }
