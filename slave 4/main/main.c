@@ -1,855 +1,177 @@
-/*
- * ============================================================
- *  ESP32 "SLAVE 4" - DUAL PT100 RTD + HALL SENSOR
- * ============================================================
- *
- *  Board : ESP32-WROOM-32 DevKit
- *  SDK   : ESP-IDF v5.2+ / v6.x
- *
- *  SENSORS
- *    1. PT100 RTD #1 via MAX31865 board  - SPI2 (own bus)
- *    2. PT100 RTD #2 via MAX31865 board  - SPI3 (own bus)
- *    3. Analog Hall-effect sensor        - ADC1_CH6 (GPIO34)
- *
- * ------------------------------------------------------------
- *  FIRST-TIME PROJECT SETUP
- * ------------------------------------------------------------
- *  This code needs the "max31865" library from esp-idf-lib.
- *
- *  1. Create main/idf_component.yml containing:
- *
- *       dependencies:
- *         esp-idf-lib/max31865: "*"
- *
- *  2. Create main/CMakeLists.txt containing:
- *
- *       idf_component_register(
- *           SRCS "main.c"
- *           INCLUDE_DIRS "."
- *           PRIV_REQUIRES
- *               esp_driver_spi
- *               esp_driver_gpio
- *               esp_adc
- *               esp_driver_twai
- *       )
- *
- * ------------------------------------------------------------
- *  WIRING
- * ------------------------------------------------------------
- *
- *  MAX31865 board       RTD #1       RTD #2
- *  ------------------------------------------
- *  VIN                   external 3.3 V sensor supply (both boards)
- *  GND                   common GND    common GND
- *  CLK (SCK)             GPIO18       GPIO14
- *  SDI (MOSI)            GPIO23       GPIO13
- *  SDO (MISO)            GPIO19       GPIO27
- *  CS                    GPIO25       GPIO26
- *
- *  Hall sensor:
- *    VCC -> external supply required by your sensor
- *    GND -> common GND (joined to ESP32 GND)
- *    OUT -> GPIO34
- *
- *  CAN:
- *    ESP32 GPIO5 -> CAN transceiver TXD
- *    ESP32 GPIO4 -> CAN transceiver RXD
- *    CANH / CANL -> CAN bus
- *
- *  Sensor power is supplied externally as shown in the system diagram. This
- *  firmware never drives a GPIO or the ESP32 3V3 rail to power a sensor.
- *
- *  IMPORTANT:
- *    GPIO4/5 are used ONLY for CAN.
- *
- * ------------------------------------------------------------
- *  CAN
- * ------------------------------------------------------------
- *
- *  Bitrate:
- *    500 kbit/s
- *
- *  Slave 4 CAN IDs:
- *
- *    0x400 -> PT100 temperatures + status
- *    0x401 -> Hall sensor data
- *
- *  All values below use BIG-ENDIAN encoding, matching
- *  Slave 1 and Slave 3.
- *
- *  0x400:
- *    Byte 0-1 : RTD1 temperature x100, signed
- *    Byte 2-3 : RTD2 temperature x100, signed
- *    Byte 4   : status
- *               bit 0 = RTD1 valid
- *               bit 1 = RTD2 valid
- *    Byte 5-6 : packet counter
- *    Byte 7   : reserved
- *
- *  0x401:
- *    Byte 0-1 : Hall raw ADC, unsigned
- *    Byte 2-3 : Hall voltage in mV, unsigned
- *    Byte 4   : status
- *               bit 0 = Hall valid
- *    Byte 5-6 : packet counter
- *    Byte 7   : reserved
- *
- * ============================================================
- */
-
+/* Slave 4: PT100 #5 and #6, analog pressure sensor, and CAN. */
 #include <stdio.h>
 #include <stdint.h>
 #include <stdbool.h>
-
+#include <math.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-
 #include "esp_log.h"
-#include "esp_err.h"
-
-#include "driver/spi_master.h"
 #include "driver/gpio.h"
-
+#include "driver/spi_master.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
-
 #include "esp_twai.h"
 #include "esp_twai_onchip.h"
 
-#include "max31865.h"
-
-
-/* ============================================================
- * CONFIGURATION
- * ============================================================ */
-
-/* ---------- RTD 1: SPI2 ---------- */
-
-#define RTD1_SPI_HOST       SPI2_HOST
-#define RTD1_SCK            18
-#define RTD1_MOSI           23
-#define RTD1_MISO           19
-#define RTD1_CS             25
-
-
-/* ---------- RTD 2: SPI3 ---------- */
-
-#define RTD2_SPI_HOST       SPI3_HOST
-#define RTD2_SCK            14
-#define RTD2_MOSI           13
-#define RTD2_MISO           27
-#define RTD2_CS             26
-
-
-/* ---------- RTD settings ---------- */
-
-#define RTD_NOMINAL_OHMS    100.0f
-#define RTD_REFERENCE_OHMS  430.0f
-
-#define RTD_WIRING          MAX31865_4WIRE
-#define RTD_FILTER          MAX31865_FILTER_50HZ
-
-#define SPI_CLOCK_HZ        1000000
-
-
-/* ---------- Hall sensor ---------- */
-
-#define HALL_ADC_GPIO       34
-#define HALL_CHANNEL        ADC_CHANNEL_6
-#define HALL_SAMPLES        16
-#define HALL_DIVIDER_RATIO  1.0f
-
-
-/* ---------- General ---------- */
-
-#define LOOP_PERIOD_MS      500
-
-
-/* ============================================================
- * CAN CONFIGURATION
- * ============================================================ */
-
-#define CAN_TX_GPIO         GPIO_NUM_5
-#define CAN_RX_GPIO         GPIO_NUM_4
-
-#define CAN_BITRATE         500000
-
-#define CAN_ID_RTDS         0x400
-#define CAN_ID_HALL         0x401
-
-#define CAN_TX_QUEUE_DEPTH  6
-
-
-/* ============================================================
- * GLOBALS
- * ============================================================ */
-
 static const char *TAG = "SLAVE4";
+#define RTD_REF_OHMS 430.0f
+#define RTD_NOMINAL_OHMS 100.0f
+/* Set to 0 for 2- or 4-wire probes; match the MAX31865 board jumpers. */
+#define RTD_THREE_WIRE 0
+#define CAN_TX GPIO_NUM_5
+#define CAN_RX GPIO_NUM_4
+static spi_device_handle_t rtd[2];
+static bool rtd_ready[2];
+static adc_oneshot_unit_handle_t adc;
+static adc_cali_handle_t pressure_cali;
+static bool pressure_ready;
+static twai_node_handle_t can;
+static bool can_ready;
+static bool can_stalled;
 
-static max31865_t rtd1;
-static max31865_t rtd2;
-
-static bool rtd1_ok = false;
-static bool rtd2_ok = false;
-
-static adc_oneshot_unit_handle_t adc_handle;
-static adc_cali_handle_t         adc_cali_handle;
-
-static bool adc_calibrated = false;
-static bool hall_ok = false;
-
-static twai_node_handle_t can_node = NULL;
-static bool can_ok = false;
-
-
-/* ============================================================
- * SPI + RTD SETUP
- * ============================================================ */
-
-static esp_err_t init_spi_bus(spi_host_device_t host,
-                              int sck_pin,
-                              int mosi_pin,
-                              int miso_pin)
+static esp_err_t reg_write(spi_device_handle_t dev, uint8_t reg, uint8_t value)
 {
-    spi_bus_config_t bus_config = {
-        .mosi_io_num = mosi_pin,
-        .miso_io_num = miso_pin,
-        .sclk_io_num = sck_pin,
-        .quadwp_io_num = -1,
-        .quadhd_io_num = -1,
-        .max_transfer_sz = 16,
-    };
-
-    return spi_bus_initialize(host, &bus_config, SPI_DMA_DISABLED);
+    uint8_t data[2] = { (uint8_t)(reg | 0x80), value };
+    spi_transaction_t t = { .length = 16, .tx_buffer = data };
+    return spi_device_polling_transmit(dev, &t);
 }
 
-
-static esp_err_t init_rtd(max31865_t *dev,
-                          spi_host_device_t host,
-                          int cs_pin,
-                          const char *name)
+static esp_err_t reg_read(spi_device_handle_t dev, uint8_t reg, uint8_t *out, size_t n)
 {
-    esp_err_t err =
-        max31865_init_desc(dev, host, SPI_CLOCK_HZ, cs_pin);
-
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG,
-                 "%s: MAX31865 init failed (%s)",
-                 name,
-                 esp_err_to_name(err));
-
-        return err;
-    }
-
-    dev->rtd_nominal = RTD_NOMINAL_OHMS;
-    dev->r_ref       = RTD_REFERENCE_OHMS;
-    dev->standard    = MAX31865_ITS90;
-
-    max31865_config_t config = {
-        .v_bias     = true,
-        .connection = RTD_WIRING,
-        .mode       = MAX31865_MODE_SINGLE,
-        .filter     = RTD_FILTER,
-    };
-
-    err = max31865_set_config(dev, &config);
-
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG,
-                 "%s: configuration failed (%s)",
-                 name,
-                 esp_err_to_name(err));
-
-        return err;
-    }
-
-    ESP_LOGI(TAG, "%s ready", name);
-
-    return ESP_OK;
+    if (n > 2) return ESP_ERR_INVALID_ARG;
+    uint8_t tx[3] = { (uint8_t)(reg & 0x7f), 0xff, 0xff }, rx[3] = {0};
+    spi_transaction_t t = { .length = (n + 1) * 8, .tx_buffer = tx, .rx_buffer = rx };
+    esp_err_t err = spi_device_polling_transmit(dev, &t);
+    if (err == ESP_OK) for (size_t i = 0; i < n; ++i) out[i] = rx[i + 1];
+    return err;
 }
-
 
 static void init_rtds(void)
 {
-    /* ----- RTD 1 on SPI2 ----- */
-
-    esp_err_t err =
-        init_spi_bus(RTD1_SPI_HOST,
-                     RTD1_SCK,
-                     RTD1_MOSI,
-                     RTD1_MISO);
-
-    if (err == ESP_OK) {
-        rtd1_ok =
-            (init_rtd(&rtd1,
-                      RTD1_SPI_HOST,
-                      RTD1_CS,
-                      "RTD 1") == ESP_OK);
-    }
-    else {
-        ESP_LOGE(TAG,
-                 "RTD 1: SPI bus init failed (%s)",
-                 esp_err_to_name(err));
-    }
-
-
-    /* ----- RTD 2 on SPI3 ----- */
-
-    err =
-        init_spi_bus(RTD2_SPI_HOST,
-                     RTD2_SCK,
-                     RTD2_MOSI,
-                     RTD2_MISO);
-
-    if (err == ESP_OK) {
-        rtd2_ok =
-            (init_rtd(&rtd2,
-                      RTD2_SPI_HOST,
-                      RTD2_CS,
-                      "RTD 2") == ESP_OK);
-    }
-    else {
-        ESP_LOGE(TAG,
-                 "RTD 2: SPI bus init failed (%s)",
-                 esp_err_to_name(err));
+    const int cs[2] = {25, 26}, sck[2] = {18, 14}, mosi[2] = {23, 13}, miso[2] = {19, 27};
+    const spi_host_device_t host[2] = {SPI2_HOST, SPI3_HOST};
+    for (int i = 0; i < 2; ++i) {
+        spi_bus_config_t bus = { .mosi_io_num = mosi[i], .miso_io_num = miso[i], .sclk_io_num = sck[i],
+                                 .quadwp_io_num = -1, .quadhd_io_num = -1 };
+        esp_err_t err = spi_bus_initialize(host[i], &bus, SPI_DMA_CH_AUTO);
+        spi_device_interface_config_t cfg = { .clock_speed_hz = 1000000, .mode = 1,
+                                               .spics_io_num = cs[i], .queue_size = 1 };
+        if (err == ESP_OK) err = spi_bus_add_device(host[i], &cfg, &rtd[i]);
+        /* Bias on, continuous conversion, clear faults, 50 Hz filter. */
+        if (err == ESP_OK) err = reg_write(rtd[i], 0, (uint8_t)(0xC3 | (RTD_THREE_WIRE ? 0x10 : 0)));
+        rtd_ready[i] = err == ESP_OK;
+        if (!rtd_ready[i]) ESP_LOGE(TAG, "PT100 #%d interface unavailable: %s", i + 5, esp_err_to_name(err));
     }
 }
 
-
-/* ============================================================
- * HALL SENSOR
- * ============================================================ */
-
-static esp_err_t init_hall(void)
+static bool read_rtd(int i, float *temperature, uint8_t *fault)
 {
-    adc_oneshot_unit_init_cfg_t unit_config = {
-        .unit_id = ADC_UNIT_1,
-    };
-
-    esp_err_t err =
-        adc_oneshot_new_unit(&unit_config, &adc_handle);
-
-    if (err != ESP_OK) {
-        return err;
+    uint8_t raw[2], cfg;
+    *fault = 0xff;
+    if (!rtd_ready[i] || reg_read(rtd[i], 1, raw, 2) != ESP_OK ||
+        reg_read(rtd[i], 7, fault, 1) != ESP_OK) return false;
+    if (*fault || (raw[1] & 1)) {
+        if (reg_read(rtd[i], 0, &cfg, 1) == ESP_OK) (void)reg_write(rtd[i], 0, cfg | 2);
+        return false;
     }
-
-
-    adc_oneshot_chan_cfg_t channel_config = {
-        .bitwidth = ADC_BITWIDTH_12,
-        .atten = ADC_ATTEN_DB_12,
-    };
-
-    err =
-        adc_oneshot_config_channel(adc_handle,
-                                   HALL_CHANNEL,
-                                   &channel_config);
-
-    if (err != ESP_OK) {
-        return err;
+    uint16_t value = (uint16_t)(((uint16_t)raw[0] << 8 | raw[1]) >> 1);
+    /* Extreme ADC values cannot be valid PT100 measurements. */
+    if (value == 0 || value == 0x7fff) return false;
+    float resistance = value * RTD_REF_OHMS / 32768.0f;
+    const float a = 3.90830e-3f, b = -5.775e-7f;
+    float disc = a*a - 4*b*(1.0f - resistance / RTD_NOMINAL_OHMS);
+    if (disc < 0) return false;
+    float t = (-a + sqrtf(disc)) / (2*b);
+    if (t < 0) {
+        float r = resistance * 100.0f / RTD_NOMINAL_OHMS;
+        t = -242.02f + 2.2228f*r + 2.5859e-3f*r*r - 4.8260e-6f*r*r*r
+            - 2.8183e-8f*r*r*r*r + 1.5243e-10f*r*r*r*r*r;
     }
-
-
-    /* Factory calibration improves voltage accuracy. */
-
-    adc_cali_line_fitting_config_t cali_config = {
-        .unit_id = ADC_UNIT_1,
-        .atten = ADC_ATTEN_DB_12,
-        .bitwidth = ADC_BITWIDTH_12,
-    };
-
-    if (adc_cali_create_scheme_line_fitting(
-            &cali_config,
-            &adc_cali_handle) == ESP_OK)
-    {
-        adc_calibrated = true;
-
-        ESP_LOGI(TAG,
-                 "Hall ADC calibration enabled");
-    }
-    else
-    {
-        ESP_LOGW(TAG,
-                 "Hall ADC calibration unavailable, using raw conversion");
-    }
-
-    return ESP_OK;
-}
-
-
-/*
- * Averages several readings.
- *
- * Returns:
- *   raw_avg = averaged ADC count
- *   volts   = sensor-output voltage
- */
-static bool hall_read(int *raw_avg, float *volts)
-{
-    int sum = 0;
-
-    for (int i = 0; i < HALL_SAMPLES; i++) {
-
-        int raw;
-
-        if (adc_oneshot_read(
-                adc_handle,
-                HALL_CHANNEL,
-                &raw) != ESP_OK)
-        {
-            return false;
-        }
-
-        sum += raw;
-    }
-
-
-    *raw_avg = sum / HALL_SAMPLES;
-
-
-    float adc_voltage;
-
-    int mv = 0;
-
-    if (adc_calibrated &&
-        adc_cali_raw_to_voltage(
-            adc_cali_handle,
-            *raw_avg,
-            &mv) == ESP_OK)
-    {
-        adc_voltage = mv / 1000.0f;
-    }
-    else
-    {
-        adc_voltage =
-            ((float)*raw_avg / 4095.0f) * 3.3f;
-    }
-
-
-    *volts =
-        adc_voltage * HALL_DIVIDER_RATIO;
-
+    if (!isfinite(t) || t < -200 || t > 327.67f) return false;
+    *temperature = t;
     return true;
 }
 
+static void init_pressure(void)
+{
+    adc_oneshot_unit_init_cfg_t unit = { .unit_id = ADC_UNIT_1 };
+    if (adc_oneshot_new_unit(&unit, &adc) != ESP_OK) return;
+    adc_oneshot_chan_cfg_t cfg = { .bitwidth = ADC_BITWIDTH_DEFAULT, .atten = ADC_ATTEN_DB_12 };
+    if (adc_oneshot_config_channel(adc, ADC_CHANNEL_6, &cfg) != ESP_OK) return;
+    adc_cali_line_fitting_config_t cal = { .unit_id = ADC_UNIT_1, .atten = ADC_ATTEN_DB_12,
+                                            .bitwidth = ADC_BITWIDTH_DEFAULT };
+    pressure_ready = adc_cali_create_scheme_line_fitting(&cal, &pressure_cali) == ESP_OK;
+    if (!pressure_ready) ESP_LOGE(TAG, "Pressure ADC calibration unavailable");
+}
 
-/* ============================================================
- * CAN / TWAI
- * ============================================================ */
+static bool read_pressure(int *raw, int *sensor_mv, int32_t *pa)
+{
+    if (!pressure_ready) return false;
+    int sum = 0, sample, adc_mv;
+    for (int i = 0; i < 20; ++i) {
+        if (adc_oneshot_read(adc, ADC_CHANNEL_6, &sample) != ESP_OK) return false;
+        sum += sample;
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    *raw = sum / 20;
+    if (adc_cali_raw_to_voltage(pressure_cali, *raw, &adc_mv) != ESP_OK) return false;
+    *sensor_mv = adc_mv * 2; /* 10 kΩ / 10 kΩ divider */
+    if (*sensor_mv < 500 || *sensor_mv > 4500) return false;
+    /* Match the existing standalone test; confirm sensor type and offset. */
+    *pa = (int32_t)lroundf(((*sensor_mv - 500) / 4000.0f) * 1000000.0f - 101325.0f);
+    return true;
+}
 
 static bool init_can(void)
 {
-    twai_onchip_node_config_t node_cfg = {
-        .io_cfg.tx = CAN_TX_GPIO,
-        .io_cfg.rx = CAN_RX_GPIO,
+    twai_onchip_node_config_t cfg = { .io_cfg.tx = CAN_TX, .io_cfg.rx = CAN_RX,
+                                      .bit_timing.bitrate = 500000, .tx_queue_depth = 4 };
+    esp_err_t err = twai_new_node_onchip(&cfg, &can);
+    if (err == ESP_OK) err = twai_node_enable(can);
+    if (err != ESP_OK) ESP_LOGE(TAG, "CAN unavailable: %s", esp_err_to_name(err));
+    return err == ESP_OK;
+}
 
-        .bit_timing.bitrate = CAN_BITRATE,
-
-        .tx_queue_depth = CAN_TX_QUEUE_DEPTH,
-    };
-
-
-    esp_err_t err =
-        twai_new_node_onchip(
-            &node_cfg,
-            &can_node);
-
-
+static void put16(uint8_t *p, uint16_t n) { p[0] = n >> 8; p[1] = n; }
+static void put32(uint8_t *p, uint32_t n) { p[0] = n >> 24; p[1] = n >> 16; p[2] = n >> 8; p[3] = n; }
+static bool send_frame(uint32_t id, uint8_t data[8])
+{
+    if (!can_ready || can_stalled) return false;
+    static twai_frame_t f;
+    f = (twai_frame_t){ .header.id = id, .header.ide = false, .buffer = data, .buffer_len = 8 };
+    esp_err_t err = twai_node_transmit(can, &f, 100);
     if (err == ESP_OK) {
-
-        err =
-            twai_node_enable(can_node);
+        err = twai_node_transmit_wait_all_done(can, 100);
+        if (err != ESP_OK) can_stalled = true;
     }
-
-
-    if (err != ESP_OK) {
-
-        ESP_LOGE(TAG,
-                 "CAN init failed: %s",
-                 esp_err_to_name(err));
-
-        return false;
-    }
-
-
-    ESP_LOGI(TAG,
-             "CAN started at %d kbit/s",
-             CAN_BITRATE / 1000);
-
-    ESP_LOGI(TAG,
-             "CAN TX = GPIO%d",
-             CAN_TX_GPIO);
-
-    ESP_LOGI(TAG,
-             "CAN RX = GPIO%d",
-             CAN_RX_GPIO);
-
-    ESP_LOGI(TAG,
-             "Slave 4 CAN IDs: 0x%03X / 0x%03X",
-             CAN_ID_RTDS,
-              CAN_ID_HALL);
-
-    return true;
+    return err == ESP_OK;
 }
-
-
-/* ============================================================
- * CAN HELPERS
- * ============================================================ */
-
-static void put_be16(uint8_t *dst, uint16_t value)
-{
-    dst[0] = (uint8_t)(value >> 8);
-    dst[1] = (uint8_t)(value & 0xFF);
-}
-
-
-static void put_be_signed16(uint8_t *dst, int16_t value)
-{
-    put_be16(dst, (uint16_t)value);
-}
-
-
-static int16_t temperature_x100(float temperature)
-{
-    float scaled = temperature * 100.0f;
-
-    if (scaled > 32767.0f) {
-        return 32767;
-    }
-
-    if (scaled < -32767.0f) {
-        return -32767;
-    }
-
-    return (int16_t)scaled;
-}
-
-
-/* ============================================================
- * SEND RTD CAN FRAME
- *
- * ID: 0x400
- *
- * Byte 0-1 : RTD1 temperature x100
- * Byte 2-3 : RTD2 temperature x100
- * Byte 4   : status
- * Byte 5-6 : packet counter
- * Byte 7   : reserved
- * ============================================================ */
-
-static esp_err_t can_send_rtds(float temp1,
-                               float temp2,
-                               bool t1_valid,
-                               bool t2_valid,
-                               uint16_t sequence)
-{
-    static uint8_t data[8];
-
-    int16_t t1 = t1_valid
-                 ? temperature_x100(temp1)
-                 : INT16_MIN;
-
-    int16_t t2 = t2_valid
-                 ? temperature_x100(temp2)
-                 : INT16_MIN;
-
-
-    put_be_signed16(&data[0], t1);
-    put_be_signed16(&data[2], t2);
-
-
-    data[4] = 0;
-
-    if (t1_valid) {
-        data[4] |= 0x01;
-    }
-
-    if (t2_valid) {
-        data[4] |= 0x02;
-    }
-
-
-    put_be16(&data[5], sequence);
-
-    data[7] = 0;
-
-
-    twai_frame_t frame = {
-        .header.id = CAN_ID_RTDS,
-        .header.ide = false,
-
-        .buffer = data,
-        .buffer_len = sizeof(data),
-    };
-
-
-    return twai_node_transmit(
-        can_node,
-        &frame,
-        0);
-}
-
-
-/* ============================================================
- * SEND HALL CAN FRAME
- *
- * ID: 0x401
- *
- * Byte 0-1 : Hall raw ADC
- * Byte 2-3 : Hall voltage in mV
- * Byte 4   : status
- * Byte 5-6 : packet counter
- * Byte 7   : reserved
- * ============================================================ */
-
-static esp_err_t can_send_hall(int hall_raw,
-                               float hall_voltage,
-                               bool hall_valid,
-                               uint16_t sequence)
-{
-    static uint8_t data[8];
-
-
-    uint16_t hall_mv = 0;
-
-    if (hall_voltage > 0.0f) {
-
-        float mv = hall_voltage * 1000.0f;
-
-        if (mv > 65535.0f) {
-            mv = 65535.0f;
-        }
-
-        hall_mv = (uint16_t)mv;
-    }
-
-
-    if (hall_raw < 0) {
-        hall_raw = 0;
-    }
-
-    if (hall_raw > 4095) {
-        hall_raw = 4095;
-    }
-
-
-    put_be16(&data[0],
-             (uint16_t)hall_raw);
-
-    put_be16(&data[2],
-             hall_mv);
-
-
-    data[4] = hall_valid ? 0x01 : 0x00;
-
-
-    put_be16(&data[5],
-             sequence);
-
-    data[7] = 0;
-
-
-    twai_frame_t frame = {
-        .header.id = CAN_ID_HALL,
-        .header.ide = false,
-
-        .buffer = data,
-        .buffer_len = sizeof(data),
-    };
-
-
-    return twai_node_transmit(
-        can_node,
-        &frame,
-        0);
-}
-
-
-/* ============================================================
- * MAIN
- * ============================================================ */
 
 void app_main(void)
 {
-    printf("\n============================================================\n");
-    printf("                    ESP32 SLAVE 4\n");
-    printf("============================================================\n\n");
-
-
-    printf("RTD 1 (SPI2): SCK=%d MOSI=%d MISO=%d CS=%d\n",
-           RTD1_SCK,
-           RTD1_MOSI,
-           RTD1_MISO,
-           RTD1_CS);
-
-
-    printf("RTD 2 (SPI3): SCK=%d MOSI=%d MISO=%d CS=%d\n",
-           RTD2_SCK,
-           RTD2_MOSI,
-           RTD2_MISO,
-           RTD2_CS);
-
-
-    printf("Hall ADC    : GPIO%d (ADC1_CH6)\n",
-           HALL_ADC_GPIO);
-
-
-    printf("CAN         : TX=GPIO%d RX=GPIO%d %d kbit/s\n\n",
-           CAN_TX_GPIO,
-           CAN_RX_GPIO,
-           CAN_BITRATE / 1000);
-
-
-    /* Existing sensor initialization */
-
-    init_rtds();
-
-
-    esp_err_t hall_err =
-        init_hall();
-
-    hall_ok =
-        (hall_err == ESP_OK);
-
-
-    if (!hall_ok) {
-
-        ESP_LOGE(TAG,
-                 "Hall setup failed: %s",
-                 esp_err_to_name(hall_err));
-    }
-
-
-    /* New CAN initialization */
-
-    can_ok =
-        init_can();
-
-
-    printf("\n============================================================\n");
-    printf("                      SENSOR PACKETS\n");
-    printf("============================================================\n");
-
-
-    uint16_t sequence = 0;
-
-
-    /*
-     * Let the MAX31865 finish its first conversions.
-     */
-
-    vTaskDelay(
-        pdMS_TO_TICKS(100));
-
-
-    while (1)
-    {
-        sequence++;
-
-
-        /* ----------------------------------------------------
-         * Existing RTD readings
-         * ---------------------------------------------------- */
-
-        float temp1 = 0.0f;
-        float temp2 = 0.0f;
-
-
-        bool t1_valid =
-            rtd1_ok &&
-            (max31865_measure(
-                &rtd1,
-                &temp1) == ESP_OK);
-
-
-        bool t2_valid =
-            rtd2_ok &&
-            (max31865_measure(
-                &rtd2,
-                &temp2) == ESP_OK);
-
-
-        /* ----------------------------------------------------
-         * Existing Hall reading
-         * ---------------------------------------------------- */
-
-        int hall_raw = 0;
-
-        float hall_volts = 0.0f;
-
-
-        bool h_valid =
-            hall_ok &&
-            hall_read(
-                &hall_raw,
-                &hall_volts);
-
-
-        /* ----------------------------------------------------
-         * Existing Serial output
-         * ---------------------------------------------------- */
-
-        printf("PACKET | "
-               "RTD1=%.2f C | "
-               "RTD2=%.2f C | "
-               "HALL_RAW=%d | "
-               "HALL_V=%.3f V\n",
-
-               t1_valid ? temp1 : -999.0f,
-
-               t2_valid ? temp2 : -999.0f,
-
-               h_valid ? hall_raw : -1,
-
-                h_valid ? hall_volts : -1.0f);
-
-
-        /* ----------------------------------------------------
-         * CAN transmission
-         * ---------------------------------------------------- */
-
-        if (can_ok)
-        {
-            esp_err_t can_err;
-
-
-            can_err =
-                can_send_rtds(
-                    temp1,
-                    temp2,
-                    t1_valid,
-                    t2_valid,
-                    sequence);
-
-
-            if (can_err != ESP_OK) {
-
-                ESP_LOGE(TAG,
-                         "CAN RTD transmit failed: %s",
-                         esp_err_to_name(can_err));
-            }
-
-
-            can_err =
-                can_send_hall(
-                    hall_raw,
-                    hall_volts,
-                    h_valid,
-                    sequence);
-
-
-            if (can_err != ESP_OK) {
-
-                ESP_LOGE(TAG,
-                         "CAN Hall transmit failed: %s",
-                         esp_err_to_name(can_err));
-            }
-
-        }
-
-
-        vTaskDelay(
-            pdMS_TO_TICKS(LOOP_PERIOD_MS));
+    init_rtds(); init_pressure(); can_ready = init_can();
+    vTaskDelay(pdMS_TO_TICKS(100));
+    uint16_t seq = 0;
+    /* Persistent buffers remain valid even if transmission times out. */
+    static uint8_t txdata[2][8];
+    while (1) {
+        float t[2] = {NAN, NAN}; uint8_t fault[2];
+        bool tv[2] = {read_rtd(0, &t[0], &fault[0]), read_rtd(1, &t[1], &fault[1])};
+        int raw = 0, sensor_mv = 0; int32_t pressure = 0;
+        bool pv = read_pressure(&raw, &sensor_mv, &pressure);
+        uint8_t temps[8] = {0}, pressure_frame[8] = {0};
+        put16(temps, tv[0] ? (uint16_t)(int16_t)lroundf(t[0]*100) : 0x8000);
+        put16(temps+2, tv[1] ? (uint16_t)(int16_t)lroundf(t[1]*100) : 0x8000);
+        temps[4] = (tv[0] ? 1 : 0) | (tv[1] ? 2 : 0); put16(temps+5, seq);
+        put32(pressure_frame, pv ? (uint32_t)pressure : 0x80000000u);
+        pressure_frame[4] = pv ? 1 : 0; put16(pressure_frame+5, seq);
+        if (!can_stalled) for (int i = 0; i < 8; ++i) { txdata[0][i] = temps[i]; txdata[1][i] = pressure_frame[i]; }
+        bool sent1 = send_frame(0x400, txdata[0]), sent2 = send_frame(0x401, txdata[1]);
+        ESP_LOGI(TAG, "#%u PT5=%.2f (%s, %02x) PT6=%.2f (%s, %02x) Pressure=%ld Pa (%s, %d mV, raw %d) CAN=%s",
+                 seq, t[0], tv[0] ? "ok" : "invalid", fault[0], t[1], tv[1] ? "ok" : "invalid", fault[1],
+                 (long)pressure, pv ? "ok" : "invalid", sensor_mv, raw, sent1 && sent2 ? "ok" : "unavailable");
+        ++seq;
+        vTaskDelay(pdMS_TO_TICKS(500));
     }
 }
