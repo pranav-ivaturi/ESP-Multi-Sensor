@@ -36,6 +36,8 @@ The relay command route is Pilot → Telemetry (`0x600`) → Master (`0x610`) �
 
 Each node README documents its exact pins, protocol, and behavior.
 
+Slave 3 uses GPIO 21/22 for GY-906 #1, GPIO 25/26 for GY-906 #2, and a separate software I²C bus on GPIO 18/19 for the VL53L0X. See its wiring guide for pull-ups and the pressure sensor divider.
+
 ## Hardware wiring guides
 
 For wire-by-wire connections, open the README for the board you are assembling: [Slave 1](slave%201/README.md), [Slave 2](slave%202/README.md), [Slave 3](slave%203/README.md), [Slave 4](slave%204/README.md), [Master](master/README.md), [Telemetry](telemetry/README.md), or [Pilot](pilot/README.md). Each guide identifies the firmware's GPIOs and both ends of the connections. Breakout-board pinouts, probe terminals, relay circuitry and radio settings depend on the exact hardware and must be checked against those devices before powering them.

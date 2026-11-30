@@ -390,7 +390,7 @@ static bool init_imu(void)
         ESP_LOGE(TAG, "ICM-42688 power-up write failed");
         return false;
     }
-    vTaskDelay(pdMS_TO_TICKS(50));
+    vTaskDelay(pdMS_TO_TICKS(500));
 
     ESP_LOGI(TAG, "ICM-42688 ready");
     return true;
@@ -559,7 +559,7 @@ void app_main(void)
     can_ok = init_can();
 
     /* Let the MAX31865 finish its first conversions */
-    vTaskDelay(pdMS_TO_TICKS(100));
+    vTaskDelay(pdMS_TO_TICKS(1000));
 
     uint16_t seq = 0;
 

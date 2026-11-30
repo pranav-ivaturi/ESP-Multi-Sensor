@@ -8,7 +8,7 @@
  *
  *  SENSORS
  *    1. GY-906 (MLX90614) #1   - IR temperature   - I2C bus 0 - 0x5A
- *    2. VL53L0X                - laser distance   - I2C bus 0 - 0x29
+ *    2. VL53L0X                - laser distance   - software I2C - 0x29
  *    3. GY-906 (MLX90614) #2   - IR temperature   - I2C bus 1 - 0x5A
  *    4. Hydraulic pressure sensor (0.5-4.5 V)     - ADC1_CH6
  *
@@ -42,8 +42,9 @@
  * ------------------------------------------------------------
  *  WIRING
  * ------------------------------------------------------------
- *  I2C bus 0 : GPIO21 = SDA, GPIO22 = SCL  -> GY-906 #1, VL53L0X
+ *  I2C bus 0 : GPIO21 = SDA, GPIO22 = SCL  -> GY-906 #1
  *  I2C bus 1 : GPIO25 = SDA, GPIO26 = SCL  -> GY-906 #2
+ *  Software I2C: GPIO18 = SDA, GPIO19 = SCL -> VL53L0X
  *  Pressure  : GPIO34 (ADC1_CH6, input only)
  *  CAN       : GPIO5 = TX, GPIO4 = RX      -> CAN transceiver
  *
@@ -107,12 +108,13 @@
 #include "esp_adc/adc_cali_scheme.h"
 
 #include "esp_log.h"
+#include "esp_rom_sys.h"
 
 /* ============================================================
  * CONFIGURATION
  * ============================================================ */
 
-/* I2C bus 0: GY-906 #1 + VL53L0X */
+/* I2C bus 0: GY-906 #1 */
 #define I2C0_SDA_PIN            21
 #define I2C0_SCL_PIN            22
 
@@ -120,15 +122,18 @@
 #define I2C1_SDA_PIN            25
 #define I2C1_SCL_PIN            26
 
+/* Separate software I2C bus for the lidar. */
+#define LIDAR_SDA_PIN           18
+#define LIDAR_SCL_PIN           19
+
 /* Pressure ADC */
 #define PRESSURE_ADC_GPIO       34
 #define PRESSURE_ADC_CHANNEL    ADC_CHANNEL_6
 #define ADC_SAMPLES             16
 
 /* I2C addresses */
-#define TEMP1_ADDR              0x5A    /* bus 0 */
-#define TEMP2_ADDR              0x5A    /* bus 1 (same address, different bus) */
-#define VL53_ADDR               0x29    /* bus 0 */
+#define TEMP_ADDR               0x5A    /* both sensors, on separate buses */
+#define VL53_ADDR               0x29    /* software bus */
 
 /* MLX90614 registers */
 #define MLX_REG_AMBIENT         0x06
@@ -177,7 +182,7 @@ static i2c_master_bus_handle_t i2c_bus1;
 
 static i2c_master_dev_handle_t temp1_handle;
 static i2c_master_dev_handle_t temp2_handle;
-static i2c_master_dev_handle_t lidar_handle;
+static bool lidar_bus_ready;
 
 static adc_oneshot_unit_handle_t adc_handle;
 static adc_cali_handle_t         adc_cali_handle;
@@ -196,57 +201,35 @@ static bool               can_ok = false;
  * I2C SETUP
  * ============================================================ */
 
-static void i2c_init(void)
+static bool init_temperature_bus(int port, int sda, int scl,
+                                 i2c_master_bus_handle_t *bus,
+                                 i2c_master_dev_handle_t *sensor)
 {
-    /* ---------- Bus 0 ---------- */
-    i2c_master_bus_config_t bus0_cfg = {
-        .i2c_port = I2C_NUM_0,
-        .sda_io_num = I2C0_SDA_PIN,
-        .scl_io_num = I2C0_SCL_PIN,
+    i2c_master_bus_config_t bus_cfg = {
+        .i2c_port = port,
+        .sda_io_num = sda,
+        .scl_io_num = scl,
         .clk_source = I2C_CLK_SRC_DEFAULT,
         .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = true,
     };
-    esp_err_t err0 = i2c_new_master_bus(&bus0_cfg, &i2c_bus0);
-    if (err0 != ESP_OK) ESP_LOGE(TAG, "I2C bus 0 DISCONNECTED: %s", esp_err_to_name(err0));
-
-    /* ---------- Bus 1 ---------- */
-    i2c_master_bus_config_t bus1_cfg = {
-        .i2c_port = I2C_NUM_1,
-        .sda_io_num = I2C1_SDA_PIN,
-        .scl_io_num = I2C1_SCL_PIN,
-        .clk_source = I2C_CLK_SRC_DEFAULT,
-        .glitch_ignore_cnt = 7,
-        .flags.enable_internal_pullup = true,
-    };
-    esp_err_t err1 = i2c_new_master_bus(&bus1_cfg, &i2c_bus1);
-    if (err1 != ESP_OK) ESP_LOGE(TAG, "I2C bus 1 DISCONNECTED: %s", esp_err_to_name(err1));
-
-    /* ---------- GY-906 #1 on bus 0 ---------- */
-    i2c_device_config_t t1_cfg = {
+    i2c_device_config_t sensor_cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address = TEMP1_ADDR,
-        .scl_speed_hz = 100000,     /* MLX90614 max is 100 kHz */
-    };
-    if (err0 == ESP_OK && i2c_master_bus_add_device(i2c_bus0, &t1_cfg, &temp1_handle) == ESP_OK) temp1_ready = true;
-    else ESP_LOGE(TAG, "GY-906 #1 DISCONNECTED");
-
-    /* ---------- VL53L0X on bus 0 ---------- */
-    i2c_device_config_t lidar_cfg = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address = VL53_ADDR,
-        .scl_speed_hz = 100000,     /* kept at 100 kHz to match the slower MLX on the same bus */
-    };
-    if (err0 != ESP_OK || i2c_master_bus_add_device(i2c_bus0, &lidar_cfg, &lidar_handle) != ESP_OK) ESP_LOGE(TAG, "VL53L0X DISCONNECTED");
-
-    /* ---------- GY-906 #2 on bus 1 ---------- */
-    i2c_device_config_t t2_cfg = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address = TEMP2_ADDR,
+        .device_address = TEMP_ADDR,
         .scl_speed_hz = 100000,
     };
-    if (err1 == ESP_OK && i2c_master_bus_add_device(i2c_bus1, &t2_cfg, &temp2_handle) == ESP_OK) temp2_ready = true;
-    else ESP_LOGE(TAG, "GY-906 #2 DISCONNECTED");
+    esp_err_t err = i2c_new_master_bus(&bus_cfg, bus);
+    if (err == ESP_OK) err = i2c_master_bus_add_device(*bus, &sensor_cfg, sensor);
+    if (err != ESP_OK) ESP_LOGE(TAG, "I2C bus %d setup failed: %s", port, esp_err_to_name(err));
+    return err == ESP_OK;
+}
+
+static void i2c_init(void)
+{
+    temp1_ready = init_temperature_bus(I2C_NUM_0, I2C0_SDA_PIN, I2C0_SCL_PIN,
+                                       &i2c_bus0, &temp1_handle);
+    temp2_ready = init_temperature_bus(I2C_NUM_1, I2C1_SDA_PIN, I2C1_SCL_PIN,
+                                       &i2c_bus1, &temp2_handle);
 }
 
 /* ============================================================
@@ -282,10 +265,8 @@ static bool read_temperature(i2c_master_dev_handle_t dev,
 {
     uint16_t amb_raw, obj_raw;
 
-    if (mlx_read_register(dev, MLX_REG_AMBIENT, &amb_raw) != ESP_OK) {
-        return false;
-    }
-    if (mlx_read_register(dev, MLX_REG_OBJECT1, &obj_raw) != ESP_OK) {
+    if (mlx_read_register(dev, MLX_REG_AMBIENT, &amb_raw) != ESP_OK ||
+        mlx_read_register(dev, MLX_REG_OBJECT1, &obj_raw) != ESP_OK) {
         return false;
     }
 
@@ -303,24 +284,98 @@ static bool read_temperature(i2c_master_dev_handle_t dev,
  * precise readings.
  * ============================================================ */
 
+/* Open-drain bit-banged I2C. External pull-ups to 3.3 V are required. */
+static void sw_delay(void) { esp_rom_delay_us(8); }
+static void sw_sda(int level) { gpio_set_level(LIDAR_SDA_PIN, level); sw_delay(); }
+static bool sw_scl_high(void)
+{
+    gpio_set_level(LIDAR_SCL_PIN, 1);
+    for (int i = 0; i < 1000; ++i) {
+        if (gpio_get_level(LIDAR_SCL_PIN)) { sw_delay(); return true; }
+        esp_rom_delay_us(1);
+    }
+    return false;
+}
+static void sw_scl_low(void) { gpio_set_level(LIDAR_SCL_PIN, 0); sw_delay(); }
+static bool sw_start(void)
+{
+    sw_sda(1);
+    if (!sw_scl_high() || !gpio_get_level(LIDAR_SDA_PIN)) return false;
+    sw_sda(0); sw_scl_low(); return true;
+}
+static void sw_stop(void)
+{
+    sw_sda(0); (void)sw_scl_high(); sw_sda(1);
+}
+static bool sw_write_byte(uint8_t value)
+{
+    for (int bit = 7; bit >= 0; --bit) {
+        sw_sda((value >> bit) & 1);
+        if (!sw_scl_high()) return false;
+        sw_scl_low();
+    }
+    sw_sda(1);
+    if (!sw_scl_high()) return false;
+    bool ack = gpio_get_level(LIDAR_SDA_PIN) == 0;
+    sw_scl_low();
+    return ack;
+}
+static bool sw_read_byte(uint8_t *value, bool last)
+{
+    uint8_t result = 0;
+    sw_sda(1);
+    for (int bit = 0; bit < 8; ++bit) {
+        if (!sw_scl_high()) return false;
+        result = (result << 1) | (gpio_get_level(LIDAR_SDA_PIN) ? 1 : 0);
+        sw_scl_low();
+    }
+    sw_sda(last ? 1 : 0);
+    if (!sw_scl_high()) return false;
+    sw_scl_low(); sw_sda(1);
+    *value = result;
+    return true;
+}
+static esp_err_t lidar_transfer(uint8_t reg, uint8_t *data, size_t len, bool read)
+{
+    if (!lidar_bus_ready) return ESP_ERR_INVALID_STATE;
+    bool ok = sw_start() && sw_write_byte(VL53_ADDR << 1) && sw_write_byte(reg);
+    if (ok && read) ok = sw_start() && sw_write_byte((VL53_ADDR << 1) | 1);
+    for (size_t i = 0; ok && i < len; ++i) {
+        ok = read ? sw_read_byte(&data[i], i + 1 == len) : sw_write_byte(data[i]);
+    }
+    sw_stop();
+    return ok ? ESP_OK : ESP_FAIL;
+}
+static void lidar_bus_init(void)
+{
+    gpio_config_t cfg = {
+        .pin_bit_mask = (1ULL << LIDAR_SDA_PIN) | (1ULL << LIDAR_SCL_PIN),
+        .mode = GPIO_MODE_INPUT_OUTPUT_OD,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    if (gpio_config(&cfg) != ESP_OK) { ESP_LOGE(TAG, "Lidar GPIO setup failed"); return; }
+    gpio_set_level(LIDAR_SDA_PIN, 1);
+    gpio_set_level(LIDAR_SCL_PIN, 1);
+    lidar_bus_ready = true;
+}
+
 static esp_err_t lidar_write(uint8_t reg, uint8_t value)
 {
-    uint8_t buf[2] = { reg, value };
-    return i2c_master_transmit(lidar_handle, buf, 2, I2C_TIMEOUT_MS);
+    return lidar_transfer(reg, &value, 1, false);
 }
 
 static esp_err_t lidar_read8(uint8_t reg, uint8_t *value)
 {
-    return i2c_master_transmit_receive(lidar_handle, &reg, 1, value, 1,
-                                       I2C_TIMEOUT_MS);
+    return lidar_transfer(reg, value, 1, true);
 }
 
 static esp_err_t lidar_read16(uint8_t reg, uint16_t *value)
 {
     uint8_t data[2];
 
-    CHECK(i2c_master_transmit_receive(lidar_handle, &reg, 1, data, 2,
-                                      I2C_TIMEOUT_MS));
+    CHECK(lidar_transfer(reg, data, 2, true));
     *value = ((uint16_t)data[0] << 8) | data[1];
     return ESP_OK;
 }
@@ -500,12 +555,10 @@ static void probe_device(i2c_master_bus_handle_t bus, uint8_t addr,
 static void check_sensors(void)
 {
     ESP_LOGI(TAG, "Checking sensors...");
-    if (temp1_ready) probe_device(i2c_bus0, TEMP1_ADDR, "GY-906 #1 (bus 0)");
+    if (temp1_ready) probe_device(i2c_bus0, TEMP_ADDR, "GY-906 #1 (bus 0)");
     else ESP_LOGW(TAG, "GY-906 #1: DISCONNECTED");
-    if (temp2_ready) probe_device(i2c_bus1, TEMP2_ADDR, "GY-906 #2 (bus 1)");
+    if (temp2_ready) probe_device(i2c_bus1, TEMP_ADDR, "GY-906 #2 (bus 1)");
     else ESP_LOGW(TAG, "GY-906 #2: DISCONNECTED");
-    if (lidar_handle) probe_device(i2c_bus0, VL53_ADDR, "VL53L0X (bus 0)");
-    else ESP_LOGW(TAG, "VL53L0X: DISCONNECTED");
 }
 
 /* ============================================================
@@ -579,23 +632,25 @@ void app_main(void)
     printf("\n============================================================\n");
     printf("               ESP32 MULTI-SENSOR SYSTEM\n");
     printf("============================================================\n\n");
-    printf("I2C bus 0 : SDA=GPIO%d  SCL=GPIO%d  (GY-906 #1, VL53L0X)\n",
+    printf("I2C bus 0 : SDA=GPIO%d  SCL=GPIO%d  (GY-906 #1)\n",
            I2C0_SDA_PIN, I2C0_SCL_PIN);
     printf("I2C bus 1 : SDA=GPIO%d  SCL=GPIO%d  (GY-906 #2)\n",
            I2C1_SDA_PIN, I2C1_SCL_PIN);
+    printf("Lidar software I2C: SDA=GPIO%d SCL=GPIO%d\n", LIDAR_SDA_PIN, LIDAR_SCL_PIN);
     printf("Pressure  : GPIO%d (ADC1_CH6)\n", PRESSURE_ADC_GPIO);
     printf("CAN       : TX=GPIO%d  RX=GPIO%d  %d kbit/s\n\n",
            (int)CAN_TX_GPIO, (int)CAN_RX_GPIO, CAN_BITRATE / 1000);
 
     i2c_init();
+    lidar_bus_init();
     pressure_init();
-    vTaskDelay(pdMS_TO_TICKS(100));
+    vTaskDelay(pdMS_TO_TICKS(1000));
 
     check_sensors();
 
     /* VL53L0X: verify model ID, then initialise */
     uint8_t model_id = 0;
-    if (lidar_handle && lidar_read8(0xC0, &model_id) == ESP_OK && model_id == 0xEE) {
+    if (lidar_bus_ready && lidar_read8(0xC0, &model_id) == ESP_OK && model_id == 0xEE) {
         if (lidar_init() == ESP_OK) {
             lidar_ready = true;
             ESP_LOGI(TAG, "VL53L0X initialised");

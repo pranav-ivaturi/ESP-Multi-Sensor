@@ -2,12 +2,15 @@
 
 ESP32-WROOM-32 sensor node for two GY-906/MLX90614-style infrared temperature sensors, a VL53L0X range sensor, and an analog pressure input. It publishes data every 100 ms (10 Hz).
 
+The loop delays 100 ms after each cycle; sensor reads and timeouts add to that interval, so the actual rate can be slower than 10 Hz. The software I²C lidar connection must be verified on the physical hardware.
+
 ## Pins and devices
 
 | Function | ESP32 pins / address | Notes |
 | --- | --- | --- |
-| I²C bus 0 | SDA 21, SCL 22 | GY-906 #1 (`0x5A`) and VL53L0X (`0x29`) |
+| I²C bus 0 | SDA 21, SCL 22 | GY-906 #1 (`0x5A`) |
 | I²C bus 1 | SDA 25, SCL 26 | GY-906 #2 (`0x5A`) |
+| Software I²C | SDA 18, SCL 19 | VL53L0X (`0x29`), separate bus |
 | Pressure ADC | GPIO 34 | ADC1 channel; never exceed 3.3 V |
 | CAN/TWAI | TX 5, RX 4 | 500 kbit/s; external transceiver required |
 
@@ -25,14 +28,16 @@ Power down before wiring. GPIO numbers are ESP32 GPIO labels. Use external regul
 | GY-906 #1 SCL | ESP32 GPIO 22 |
 | VL53L0X VIN / VCC | Appropriate regulated sensor supply for that breakout |
 | VL53L0X GND | Common GND |
-| VL53L0X SDA | ESP32 GPIO 21 |
-| VL53L0X SCL | ESP32 GPIO 22 |
+| VL53L0X SDA | ESP32 GPIO 18 |
+| VL53L0X SCL | ESP32 GPIO 19 |
 | GY-906 #2 VCC / VIN | Appropriate regulated sensor supply for that breakout |
 | GY-906 #2 GND | Common GND |
 | GY-906 #2 SDA | ESP32 GPIO 25 |
 | GY-906 #2 SCL | ESP32 GPIO 26 |
 
 Use 3.3 V-compatible I²C levels, even if a breakout accepts 5 V power. The two GY-906 devices must remain on separate buses at `0x5A`. The range sensor uses `0x29`; check its breakout's XSHUT/enable requirements. Firmware does not control an XSHUT or interrupt pin.
+
+The lidar software bus requires pull-ups on both GPIO 18 (SDA) and GPIO 19 (SCL) to 3.3 V. Suitable pull-ups may already be fitted on its breakout; verify before adding more. Do not pull either line to 5 V.
 
 ### Pressure sensor and divider
 

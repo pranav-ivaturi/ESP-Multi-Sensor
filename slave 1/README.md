@@ -2,6 +2,8 @@
 
 ESP32-WROOM-32 sensor node for an ICM-42688 IMU, two MAX31865/PT100 channels, and analog/digital Hall sensing. It publishes measurements to the shared CAN/TWAI bus every 50 ms (20 Hz).
 
+During startup, the firmware waits 500 ms after enabling the IMU and 1 second for the first RTD conversions before entering its measurement loop.
+
 ## Pins and buses
 
 | Function | ESP32 pins | Notes |
