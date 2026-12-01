@@ -15,7 +15,7 @@ Use a regulated 3.3 V supply, common ground and 3.3 V-safe signals. The PT100 se
 
 ## CAN payloads
 
-All frames contain eight bytes. Multi-byte fields are big-endian. Existing IDs are retained, but their interpretation has changed: **Master, Telemetry and Pilot must be updated before they can correctly display Slave 1 data**.
+All frames contain eight bytes. Multi-byte fields are big-endian. Use the matching Master, Telemetry and Pilot code from this revision.
 
 | ID | Bytes |
 | --- | --- |

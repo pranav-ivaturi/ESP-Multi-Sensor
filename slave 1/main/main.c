@@ -24,11 +24,6 @@
 
 
 
-#include <stdbool.h>
-#include <stdint.h>
-
-#include "driver/i2c_master.h"
-#include "esp_err.h"
 
 typedef struct {
     i2c_master_dev_handle_t i2c;
@@ -73,11 +68,7 @@ esp_err_t vl53l4cd_read_distance_mm(vl53l4cd_t *sensor,
 
 
 
-#include <stdint.h>
 #include <string.h>
-
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 
 #define VL53L4CD_MODEL_ID_REG                 0x010F
 #define VL53L4CD_EXPECTED_MODEL_ID             0xEB
@@ -790,7 +781,7 @@ void app_main(void)
         if (!hall_valid) {
             hall_raw = 0;
         }
-        uint8_t hall_d0 = hall_ok ? (uint8_t)gpio_get_level(HALL_DIGITAL_GPIO) : 0;
+        uint8_t hall_d0 = (hall_ok && gpio_get_level(HALL_DIGITAL_GPIO) == 1) ? 1U : 0U;
 
         uint8_t fault1 = 0;
         float t1 = NAN;
@@ -816,8 +807,8 @@ void app_main(void)
                        (can_send(CAN_ID_TEMPERATURES, frame3) == ESP_OK);
         }
 
-        ESP_LOGI(TAG, "#%u | LiDAR:%d mm (%s) | PT100:%.2f C (%s, fault 0x%02X) | Hall:%d D0:%d | CAN:%s",
-                 seq, distance_mm, lidar_valid ? "ok" : "unavailable",
+        ESP_LOGI(TAG, "#%u | LiDAR:%s | PT100:%.2f C (%s, fault 0x%02X) | Hall:%d D0:%d | CAN:%s",
+                 (unsigned)seq, lidar_valid ? "valid" : "unavailable",
                  pt100_ok ? t1 : NAN, pt100_ok ? "ok" : "unavailable", fault1,
                  hall_raw, hall_d0, can_sent ? "queued" : "unavailable");
 
