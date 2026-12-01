@@ -27,7 +27,7 @@ TX connects to RX in each direction. Confirm the radio supply and UART logic lev
 
 ## Protocol and control
 
-Incoming packets must use the `LM1` format and a valid CRC-16/CCITT-FALSE checksum. The Pilot accepts Master telemetry IDs `0x500`–`0x50A` and emits received telemetry and link diagnostics as JSON on its serial console.
+Incoming packets must use the `LM1` format and a valid CRC-16/CCITT-FALSE checksum. The Pilot accepts Master telemetry IDs `0x500`–`0x50C` and emits received telemetry and link diagnostics as JSON on its serial console.
 
 Send one of these commands over the USB serial console:
 

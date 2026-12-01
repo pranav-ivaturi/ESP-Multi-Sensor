@@ -41,6 +41,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 
 #include "esp_log.h"
 #include "esp_err.h"
@@ -119,6 +120,30 @@ static const char *TAG = "MASTER";
  * ============================================================ */
 
 static twai_node_handle_t can_node = NULL;
+static SemaphoreHandle_t tx_mutex;
+static bool tx_stalled;
+
+/* The driver retains the frame and buffer until completion. A timeout leaves
+ * both untouched and stops new transmissions until restart. */
+static esp_err_t transmit_frame(uint32_t id, const uint8_t data[8])
+{
+    static uint8_t buffer[8];
+    static twai_frame_t frame;
+    if (!tx_mutex || xSemaphoreTake(tx_mutex, pdMS_TO_TICKS(100)) != pdTRUE)
+        return ESP_ERR_TIMEOUT;
+    esp_err_t err = ESP_ERR_INVALID_STATE;
+    if (!tx_stalled) {
+        for (int i = 0; i < 8; ++i) buffer[i] = data[i];
+        frame = (twai_frame_t){.header.id = id, .buffer = buffer, .buffer_len = 8};
+        err = twai_node_transmit(can_node, &frame, 20);
+        if (err == ESP_OK) {
+            err = twai_node_transmit_wait_all_done(can_node, 100);
+            if (err != ESP_OK) tx_stalled = true;
+        }
+    }
+    xSemaphoreGive(tx_mutex);
+    return err;
+}
 
 
 /* ============================================================
@@ -150,6 +175,7 @@ static volatile uint32_t slave1_last_rx = 0;
 static volatile uint32_t slave2_last_rx = 0;
 static volatile uint32_t slave3_last_rx = 0;
 static volatile uint32_t slave4_last_rx = 0;
+static volatile bool slave1_seen, slave2_seen, slave3_seen, slave4_seen;
 
 static uint32_t master_tlm_tx_ok = 0;
 static uint32_t master_tlm_tx_fail = 0;
@@ -214,7 +240,7 @@ static uint8_t relay_command_checksum(const uint8_t data[8])
  *
  * Original Slave frames are decoded by the functions above.
  * After decoding, the same 8 data bytes are republished using
- * Master-owned IDs 0x500..0x509. Telemetry ESP forwards these
+ * Master-owned IDs 0x500..0x50C. Telemetry ESP forwards these
  * frames unchanged; Pilot decodes them using this mapping.
  * ============================================================ */
 static uint32_t master_telemetry_id(uint32_t slave_id)
@@ -227,6 +253,8 @@ static uint32_t master_telemetry_id(uint32_t slave_id)
         case S2_ID_ADC:               return 0x503;
         case S2_ID_LIDAR:             return 0x509;
         case S2_ID_RELAY_STATUS:      return TLM_ID_RELAY_STATUS;
+        case 0x203:                   return 0x50B;
+        case 0x204:                   return 0x50C;
         case S3_ID_TEMPERATURE:       return 0x504;
         case S3_ID_DISTANCE_PRESSURE: return 0x505;
         case S3_ID_STATUS:            return 0x506;
@@ -248,14 +276,7 @@ static void send_relay_command(void)
     data[6] = relay_command_checksum(data);
     data[7] = RELAY_COMMAND_TRAILER;
 
-    twai_frame_t frame = {
-        .header.id = S2_ID_RELAY_COMMAND,
-        .header.ide = false,
-        .buffer = data,
-        .buffer_len = sizeof(data),
-    };
-
-    esp_err_t err = twai_node_transmit(can_node, &frame, 20);
+    esp_err_t err = transmit_frame(S2_ID_RELAY_COMMAND, data);
     if (err != ESP_OK)
         ESP_LOGE(TAG, "Relay command TX failed: %s", esp_err_to_name(err));
 }
@@ -306,31 +327,11 @@ static void publish_master_telemetry(const can_rx_message_t *message)
     if (out_id == 0 || message->length != CAN_FRAME_LENGTH)
         return;
 
-    /*
-     * TWAI transmit is asynchronous. We wait for completion before
-     * returning so the stack-backed frame/data remain valid.
-     */
-    twai_frame_t tx_frame = {
-        .header.id = out_id,
-        .header.ide = false,  /* Standard 11-bit CAN identifier */
-        .buffer = (uint8_t *)message->data,
-        .buffer_len = CAN_FRAME_LENGTH,
-    };
-
-    esp_err_t err = twai_node_transmit(can_node, &tx_frame, 20);
+    esp_err_t err = transmit_frame(out_id, message->data);
     if (err != ESP_OK)
     {
         master_tlm_tx_fail++;
         ESP_LOGE(TAG, "Telemetry CAN enqueue failed ID=0x%03" PRIX32 ": %s",
-                 out_id, esp_err_to_name(err));
-        return;
-    }
-
-    err = twai_node_transmit_wait_all_done(can_node, 100);
-    if (err != ESP_OK)
-    {
-        master_tlm_tx_fail++;
-        ESP_LOGE(TAG, "Telemetry CAN TX not confirmed ID=0x%03" PRIX32 ": %s",
                  out_id, esp_err_to_name(err));
         return;
     }
@@ -399,6 +400,8 @@ static bool can_rx_callback(
      * Save CAN identifier.
      */
 
+    if (frame.header.ide || frame.header.rtr || frame.header.dlc != CAN_FRAME_LENGTH)
+        return false;
     message.id =
         frame.header.id;
 
@@ -540,491 +543,64 @@ static bool can_init(void)
  * SLAVE 1 DECODER
  * ============================================================ */
 
-static void decode_slave1(
-    const can_rx_message_t *message
-)
+static void decode_slave1(const can_rx_message_t *m)
 {
-    switch (message->id)
-    {
-        /*
-         * ----------------------------------------------------
-         * 0x100
-         *
-         * AX
-         * AY
-         * AZ
-         * Sequence
-         * ----------------------------------------------------
-         */
-
-        case S1_ID_IMU:
-        {
-            int16_t ax =
-                read_be_signed16(
-                    &message->data[0]
-                );
-
-            int16_t ay =
-                read_be_signed16(
-                    &message->data[2]
-                );
-
-            int16_t az =
-                read_be_signed16(
-                    &message->data[4]
-                );
-
-            uint16_t sequence =
-                read_be16(
-                    &message->data[6]
-                );
-
-
-            ESP_LOGI(
-                TAG,
-                "S1 | IMU | AX=%d AY=%d AZ=%d SEQ=%u",
-                ax,
-                ay,
-                az,
-                sequence
-            );
-
-            break;
-        }
-
-
-        /*
-         * ----------------------------------------------------
-         * 0x101
-         *
-         * GX
-         * GY
-         * GZ
-         * Hall ADC
-         * ----------------------------------------------------
-         */
-
-        case S1_ID_GYRO_HALL:
-        {
-            int16_t gx =
-                read_be_signed16(
-                    &message->data[0]
-                );
-
-            int16_t gy =
-                read_be_signed16(
-                    &message->data[2]
-                );
-
-            int16_t gz =
-                read_be_signed16(
-                    &message->data[4]
-                );
-
-            uint16_t hall_raw =
-                read_be16(
-                    &message->data[6]
-                );
-
-
-            ESP_LOGI(
-                TAG,
-                "S1 | GYRO/HALL | GX=%d GY=%d GZ=%d HALL=%u",
-                gx,
-                gy,
-                gz,
-                hall_raw
-            );
-
-            break;
-        }
-
-
-        /*
-         * ----------------------------------------------------
-         * 0x102
-         *
-         * Temp1 x100
-         * Temp2 x100
-         * Hall D0
-         * RTD1 fault
-         * RTD2 fault
-         * Status
-         * ----------------------------------------------------
-         */
-
-        case S1_ID_TEMP_STATUS:
-        {
-            int16_t temp1_x100 =
-                read_be_signed16(
-                    &message->data[0]
-                );
-
-            int16_t temp2_x100 =
-                read_be_signed16(
-                    &message->data[2]
-                );
-
-            uint8_t hall_d0 =
-                message->data[4];
-
-            uint8_t rtd1_fault =
-                message->data[5];
-
-            uint8_t rtd2_fault =
-                message->data[6];
-
-            uint8_t status =
-                message->data[7];
-
-
-            ESP_LOGI(
-                TAG,
-                "S1 | TEMP | T1=%.2f C T2=%.2f C HALL_D0=%u RTD1F=%u RTD2F=%u STATUS=0x%02X",
-                temp1_x100 / 100.0f,
-                temp2_x100 / 100.0f,
-                hall_d0,
-                rtd1_fault,
-                rtd2_fault,
-                status
-            );
-
-            break;
-        }
-
-
-        default:
-            break;
+    const uint8_t *d = m->data;
+    switch (m->id) {
+    case S1_ID_IMU:
+        ESP_LOGI(TAG, "S1 | LiDAR1=%u mm seq=%u (0xffff invalid)", read_be16(d), read_be16(d+6)); break;
+    case S1_ID_GYRO_HALL:
+        ESP_LOGI(TAG, "S1 | Hall1 raw=%u", read_be16(d+6)); break;
+    case S1_ID_TEMP_STATUS:
+        ESP_LOGI(TAG, "S1 | PT1=%.2f C Hall D0=%u fault=%u status=0x%02X",
+                 read_be_signed16(d)/100.0f, d[4], d[5], d[7]); break;
     }
 }
 
-
-/* ============================================================
- * SLAVE 2 DECODER
- * ============================================================ */
-
-static void decode_slave2(
-    const can_rx_message_t *message
-)
+static void decode_slave2(const can_rx_message_t *m)
 {
-    if (message->id == S2_ID_RELAY_STATUS)
-    {
-        uint8_t state = message->data[0];
-        uint8_t faults = message->data[1];
-        uint16_t sequence = read_be16(&message->data[2]);
-        uint16_t age_ms = read_be16(&message->data[4]);
-
-        ESP_LOGI(TAG,
-                 "S2 | RELAY | CMD=%u OUT=%u FB=%u FRESH=%u FAULT=0x%02X SEQ=%u AGE=%u ms",
-                 state & 0x01, (state >> 1) & 0x01, (state >> 2) & 0x01,
-                 (state >> 4) & 0x01, faults, sequence, age_ms);
-        return;
-    }
-
-    if (message->id == S2_ID_LIDAR)
-    {
-        int16_t distance_mm = read_be_signed16(&message->data[0]);
-        uint16_t sequence = read_be16(&message->data[2]);
-        uint8_t status = message->data[4];
-
-        ESP_LOGI(TAG, "S2 | LIDAR | DIST=%d mm STATUS=0x%02X SEQ=%u",
-                 distance_mm, status, sequence);
-        return;
-    }
-
-    if (message->id != S2_ID_ADC)
-        return;
-
-
-    /*
-     * 0x200
-     *
-     * Byte 0-1:
-     *     Raw ADC
-     *
-     * Byte 2-3:
-     *     ADC voltage mV
-     *
-     * Byte 4-5:
-     *     Input voltage mV
-     *
-     * Byte 6-7:
-     *     Packet counter
-     */
-
-    int16_t raw =
-        read_be_signed16(
-            &message->data[0]
-        );
-
-
-    uint16_t adc_mv =
-        read_be16(
-            &message->data[2]
-        );
-
-
-    uint16_t input_mv =
-        read_be16(
-            &message->data[4]
-        );
-
-
-    uint16_t sequence =
-        read_be16(
-            &message->data[6]
-        );
-
-
-    ESP_LOGI(
-        TAG,
-        "S2 | ADC | RAW=%d ADC=%.3f V INPUT=%.3f V SEQ=%u",
-        raw,
-        adc_mv / 1000.0f,
-        input_mv / 1000.0f,
-        sequence
-    );
-}
-
-
-/* ============================================================
- * SLAVE 3 DECODER
- * ============================================================ */
-
-static void decode_slave3(
-    const can_rx_message_t *message
-)
-{
-    switch (message->id)
-    {
-        /*
-         * ----------------------------------------------------
-         * 0x300
-         *
-         * T1 ambient
-         * T1 object
-         * T2 ambient
-         * T2 object
-         * ----------------------------------------------------
-         */
-
-        case S3_ID_TEMPERATURE:
-        {
-            int16_t t1_ambient =
-                read_be_signed16(
-                    &message->data[0]
-                );
-
-            int16_t t1_object =
-                read_be_signed16(
-                    &message->data[2]
-                );
-
-            int16_t t2_ambient =
-                read_be_signed16(
-                    &message->data[4]
-                );
-
-            int16_t t2_object =
-                read_be_signed16(
-                    &message->data[6]
-                );
-
-
-            ESP_LOGI(
-                TAG,
-                "S3 | TEMP | T1A=%.2f C T1O=%.2f C T2A=%.2f C T2O=%.2f C",
-                t1_ambient / 100.0f,
-                t1_object / 100.0f,
-                t2_ambient / 100.0f,
-                t2_object / 100.0f
-            );
-
-            break;
-        }
-
-
-        /*
-         * ----------------------------------------------------
-         * 0x301
-         *
-         * Byte 0-1:
-         *     LiDAR mm
-         *
-         * Byte 2-5:
-         *     Pressure Pa
-         *
-         * Byte 6-7:
-         *     Sequence
-         * ----------------------------------------------------
-         */
-
-        case S3_ID_DISTANCE_PRESSURE:
-        {
-            uint16_t lidar_mm =
-                read_be16(
-                    &message->data[0]
-                );
-
-            uint32_t pressure_pa =
-                read_be32(
-                    &message->data[2]
-                );
-
-            uint16_t sequence =
-                read_be16(
-                    &message->data[6]
-                );
-
-
-            ESP_LOGI(
-                TAG,
-                "S3 | DIST/PRESS | LIDAR=%u mm PRESSURE=%lu Pa SEQ=%u",
-                (unsigned int)lidar_mm,
-                (unsigned long)pressure_pa,
-                sequence
-            );
-
-            break;
-        }
-
-
-        /*
-         * ----------------------------------------------------
-         * 0x302
-         *
-         * Status byte
-         * ----------------------------------------------------
-         */
-
-        case S3_ID_STATUS:
-        {
-            uint8_t status =
-                message->data[0];
-
-
-            ESP_LOGI(
-                TAG,
-                "S3 | STATUS | 0x%02X | T1=%s T2=%s LIDAR=%s PRESSURE=%s",
-                status,
-                (status & 0x01) ? "OK" : "ERR",
-                (status & 0x02) ? "OK" : "ERR",
-                (status & 0x04) ? "OK" : "ERR",
-                (status & 0x08) ? "OK" : "ERR"
-            );
-
-            break;
-        }
-
-
-        default:
-            break;
+    const uint8_t *d = m->data;
+    switch (m->id) {
+    case S2_ID_ADC:
+        ESP_LOGI(TAG, "S2 | PT2=%.2f C fault=%u valid=%u seq=%u",
+                 read_be_signed16(d)/100.0f, d[4], d[6]&1, d[7]); break;
+    case S2_ID_LIDAR:
+        ESP_LOGI(TAG, "S2 | LiDAR2=%u mm valid=%u seq=%u", read_be16(d), d[4]&1, read_be16(d+6)); break;
+    case 0x203:
+    case 0x204:
+        ESP_LOGI(TAG, "S2 | IMU %s raw=%d,%d,%d valid=%u seq=%u",
+                 m->id == 0x203 ? "accel" : "gyro", read_be_signed16(d),
+                 read_be_signed16(d+2), read_be_signed16(d+4), d[6]&1, d[7]); break;
+    case S2_ID_RELAY_STATUS:
+        ESP_LOGI(TAG, "S2 | relay state=0x%02X faults=0x%02X seq=%u age=%u ms",
+                 d[0], d[1], read_be16(d+2), read_be16(d+4)); break;
     }
 }
 
-
-/* ============================================================
- * SLAVE 4 DECODER
- * ============================================================ */
-
-static void decode_slave4(
-    const can_rx_message_t *message
-)
+static void decode_slave3(const can_rx_message_t *m)
 {
-    switch (message->id)
-    {
-        /*
-         * ----------------------------------------------------
-         * 0x400
-         *
-         * PT100 #1 temperature x100
-         * PT100 #2 temperature x100
-         * status
-         * packet counter
-         * ----------------------------------------------------
-         */
+    const uint8_t *d = m->data;
+    switch (m->id) {
+    case S3_ID_TEMPERATURE:
+        ESP_LOGI(TAG, "S3 | PT3=%.2f C PT4=%.2f C faults=%u,%u seq=%u",
+                 read_be_signed16(d)/100.0f, read_be_signed16(d+2)/100.0f, d[4], d[5], read_be16(d+6)); break;
+    case S3_ID_DISTANCE_PRESSURE:
+        ESP_LOGI(TAG, "S3 | Hall2 raw=%u D0=%u seq=%u", read_be16(d), d[4], read_be16(d+6)); break;
+    case S3_ID_STATUS:
+        ESP_LOGI(TAG, "S3 | validity=0x%02X seq=%u", d[0], read_be16(d+6)); break;
+    }
+}
 
-        case S4_ID_RTDS:
-        {
-            int16_t temp1_x100 =
-                read_be_signed16(
-                    &message->data[0]
-                );
-
-            int16_t temp2_x100 =
-                read_be_signed16(
-                    &message->data[2]
-                );
-
-            uint8_t status =
-                message->data[4];
-
-            uint16_t sequence =
-                read_be16(
-                    &message->data[5]
-                );
-
-
-            ESP_LOGI(
-                TAG,
-                "S4 | RTD | T1=%.2f C T2=%.2f C STATUS=0x%02X SEQ=%u",
-                temp1_x100 / 100.0f,
-                temp2_x100 / 100.0f,
-                status,
-                sequence
-            );
-
-            break;
-        }
-
-
-        /*
-         * ----------------------------------------------------
-         * 0x401
-         *
-         * Hall raw
-         * Hall voltage mV
-         * status
-         * packet counter
-         * ----------------------------------------------------
-         */
-
-        case S4_ID_HALL:
-        {
-            uint16_t hall_raw =
-                read_be16(
-                    &message->data[0]
-                );
-
-            uint16_t hall_mv =
-                read_be16(
-                    &message->data[2]
-                );
-
-            uint8_t status =
-                message->data[4];
-
-            uint16_t sequence =
-                read_be16(
-                    &message->data[5]
-                );
-
-
-            ESP_LOGI(
-                TAG,
-                "S4 | HALL | RAW=%u V=%.3f V STATUS=0x%02X SEQ=%u",
-                hall_raw,
-                hall_mv / 1000.0f,
-                status,
-                sequence
-            );
-
-            break;
-        }
-
-
-        default:
-            break;
+static void decode_slave4(const can_rx_message_t *m)
+{
+    const uint8_t *d = m->data;
+    switch (m->id) {
+    case S4_ID_RTDS:
+        ESP_LOGI(TAG, "S4 | PT5=%.2f C PT6=%.2f C valid=0x%02X seq=%u",
+                 read_be_signed16(d)/100.0f, read_be_signed16(d+2)/100.0f, d[4], read_be16(d+5)); break;
+    case S4_ID_HALL:
+        ESP_LOGI(TAG, "S4 | pressure=%" PRId32 " Pa valid=%u seq=%u",
+                 (int32_t)read_be32(d), d[4]&1, read_be16(d+5)); break;
     }
 }
 
@@ -1049,6 +625,7 @@ static void process_can_message(
 
             slave1_last_rx =
                 xTaskGetTickCount();
+            slave1_seen = true;
 
             decode_slave1(message);
 
@@ -1062,9 +639,12 @@ static void process_can_message(
         case S2_ID_ADC:
         case S2_ID_LIDAR:
         case S2_ID_RELAY_STATUS:
+        case 0x203:
+        case 0x204:
 
             slave2_last_rx =
                 xTaskGetTickCount();
+            slave2_seen = true;
 
             decode_slave2(message);
 
@@ -1085,6 +665,7 @@ static void process_can_message(
 
             slave3_last_rx =
                 xTaskGetTickCount();
+            slave3_seen = true;
 
             decode_slave3(message);
 
@@ -1100,6 +681,7 @@ static void process_can_message(
 
             slave4_last_rx =
                 xTaskGetTickCount();
+            slave4_seen = true;
 
             decode_slave4(message);
 
@@ -1190,19 +772,19 @@ static void master_status_task(
             xTaskGetTickCount();
 
 
-        bool slave1_online =
+        bool slave1_online = slave1_seen &&
             (now - slave1_last_rx) <
             timeout;
 
-        bool slave2_online =
+        bool slave2_online = slave2_seen &&
             (now - slave2_last_rx) <
             timeout;
 
-        bool slave3_online =
+        bool slave3_online = slave3_seen &&
             (now - slave3_last_rx) <
             timeout;
 
-        bool slave4_online =
+        bool slave4_online = slave4_seen &&
             (now - slave4_last_rx) <
             timeout;
 
@@ -1272,7 +854,8 @@ void app_main(void)
      * Initialize CAN.
      */
 
-    if (!can_init()) {
+    tx_mutex = xSemaphoreCreateMutex();
+    if (!tx_mutex || !can_init()) {
         ESP_LOGE(TAG, "CAN DISCONNECTED; Master remains offline until CAN startup is fixed");
         return;
     }

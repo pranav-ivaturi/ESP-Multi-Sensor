@@ -25,7 +25,7 @@ All frames contain eight bytes. Multi-byte fields are big-endian. Use the matchi
 
 Status bits: bit 0 LiDAR reading valid, bit 1 Hall ADC read succeeded, bit 2 PT100 reading valid. A zero temperature with bit 2 clear is invalid, not a measurement. The Hall status only indicates that the ESP32 ADC read succeeded; it cannot establish whether the analogue sensor is physically connected. Similarly, SPI setup alone cannot prove that a MAX31865 is present. Check wiring and fault readings on hardware.
 
-The loop waits for a LiDAR reading with a 60 ms timeout and then delays 50 ms, so its actual rate depends on sensor response time. CAN transmission completion does not guarantee that the master decoded the message. A CAN completion timeout disables further transmissions until restart while sensor readings continue. Sensor initialization failures are logged and the other paths continue; initialization is not retried automatically.
+The loop targets one sample every 1000 ms. A LiDAR reading waits up to 60 ms; delays can extend the interval if an operation takes too long. CAN transmission completion does not guarantee that the master decoded the message. A CAN completion timeout disables further transmissions until restart while sensor readings continue. Sensor initialization failures are logged and the other paths continue; initialization is not retried automatically.
 
 ## Build and flash
 

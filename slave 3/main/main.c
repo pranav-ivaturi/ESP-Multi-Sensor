@@ -1,4 +1,4 @@
-/* Slave 3: PT100 #3 and #4, two Hall modules, and CAN. */
+/* Slave 3: PT100 #3 and #4, Hall #2, and CAN. */
 #include <stdio.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -98,8 +98,7 @@ static void init_halls(void)
     if (adc_oneshot_new_unit(&unit, &adc) != ESP_OK) return;
     adc_oneshot_chan_cfg_t cfg = { .bitwidth = ADC_BITWIDTH_DEFAULT, .atten = ADC_ATTEN_DB_12 };
     hall_adc_ready[0] = adc_oneshot_config_channel(adc, ADC_CHANNEL_6, &cfg) == ESP_OK;
-    hall_adc_ready[1] = adc_oneshot_config_channel(adc, ADC_CHANNEL_7, &cfg) == ESP_OK;
-    gpio_config_t pins = { .pin_bit_mask = (1ULL << 27) | (1ULL << 26), .mode = GPIO_MODE_INPUT,
+    gpio_config_t pins = { .pin_bit_mask = (1ULL << 27), .mode = GPIO_MODE_INPUT,
                            .pull_up_en = GPIO_PULLUP_DISABLE, .pull_down_en = GPIO_PULLDOWN_DISABLE,
                            .intr_type = GPIO_INTR_DISABLE };
     hall_gpio_ready = gpio_config(&pins) == ESP_OK;
@@ -140,10 +139,9 @@ void app_main(void)
         float t[2] = {NAN, NAN}; uint8_t fault[2];
         bool tv[2] = {read_rtd(0, &t[0], &fault[0]), read_rtd(1, &t[1], &fault[1])};
         int h[2] = {0, 0};
-        bool hv[2] = {hall_adc_ready[0] && adc_oneshot_read(adc, ADC_CHANNEL_6, &h[0]) == ESP_OK,
-                      hall_adc_ready[1] && adc_oneshot_read(adc, ADC_CHANNEL_7, &h[1]) == ESP_OK};
+        bool hv[2] = {hall_adc_ready[0] && adc_oneshot_read(adc, ADC_CHANNEL_6, &h[0]) == ESP_OK, false};
         int d0 = hall_gpio_ready ? gpio_get_level(GPIO_NUM_27) : 0;
-        int d1 = hall_gpio_ready ? gpio_get_level(GPIO_NUM_26) : 0;
+        int d1 = 0;
         uint8_t temps[8] = {0}, halls[8] = {0}, status[8] = {0};
         put16(temps, tv[0] ? (uint16_t)(int16_t)lroundf(t[0]*100) : 0x8000);
         put16(temps+2, tv[1] ? (uint16_t)(int16_t)lroundf(t[1]*100) : 0x8000);
@@ -156,9 +154,9 @@ void app_main(void)
         put16(status+6, seq);
         if (!can_stalled) for (int i = 0; i < 8; ++i) { txdata[0][i] = temps[i]; txdata[1][i] = halls[i]; txdata[2][i] = status[i]; }
         bool sent1 = send_frame(0x300, txdata[0]), sent2 = send_frame(0x301, txdata[1]), sent3 = send_frame(0x302, txdata[2]);
-        ESP_LOGI(TAG, "#%u PT3=%.2f (%s, %02x) PT4=%.2f (%s, %02x) H1=%d/%d H2=%d/%d CAN=%s",
+        ESP_LOGI(TAG, "#%u PT3=%.2f (%s, %02x) PT4=%.2f (%s, %02x) Hall2=%d/%d CAN=%s",
                  seq, t[0], tv[0] ? "ok" : "invalid", fault[0], t[1], tv[1] ? "ok" : "invalid", fault[1],
-                 h[0], d0, h[1], d1, sent1 && sent2 && sent3 ? "ok" : "unavailable");
+                 h[0], d0, sent1 && sent2 && sent3 ? "ok" : "unavailable");
         ++seq;
         vTaskDelay(pdMS_TO_TICKS(100));
     }

@@ -540,7 +540,7 @@ static float max31865_read_temperature(max31865_t *dev)
 #define RTD_WIRING              MAX31865_3WIRE  /* or MAX31865_2WIRE / MAX31865_4WIRE */
 
 /* ---------- Loop ---------- */
-#define LOOP_PERIOD_MS          50          /* 20 Hz */
+#define LOOP_PERIOD_MS          1000
 
 /* ============================================================
  * GLOBALS
@@ -768,11 +768,15 @@ void app_main(void)
     static uint8_t frame2[8];
     static uint8_t frame3[8];
 
+    TickType_t last_sample = xTaskGetTickCount();
     while (1) {
         seq++;
 
         int distance_mm = -1;
-        bool lidar_valid = lidar_ok && vl53l4cd_read_distance_mm(&lidar, &distance_mm, 60) == ESP_OK;
+        esp_err_t lidar_err = lidar_ok
+            ? vl53l4cd_read_distance_mm(&lidar, &distance_mm, 60)
+            : ESP_ERR_INVALID_STATE;
+        bool lidar_valid = lidar_err == ESP_OK;
 
         /* ----- 2. Hall sensor ----- */
         int hall_raw = 0;
@@ -807,11 +811,17 @@ void app_main(void)
                        (can_send(CAN_ID_TEMPERATURES, frame3) == ESP_OK);
         }
 
-        ESP_LOGI(TAG, "#%u | LiDAR:%s | PT100:%.2f C (%s, fault 0x%02X) | Hall:%d D0:%d | CAN:%s",
-                 (unsigned)seq, lidar_valid ? "valid" : "unavailable",
-                 pt100_ok ? t1 : NAN, pt100_ok ? "ok" : "unavailable", fault1,
-                 hall_raw, hall_d0, can_sent ? "queued" : "unavailable");
+        if (lidar_valid)
+            ESP_LOGI(TAG, "#%u | LiDAR: %d mm", (unsigned)seq, distance_mm);
+        else
+            ESP_LOGI(TAG, "#%u | LiDAR: unavailable (%s)", (unsigned)seq,
+                     lidar_ok ? esp_err_to_name(lidar_err) : "initialization failed; see startup log");
 
-        vTaskDelay(pdMS_TO_TICKS(LOOP_PERIOD_MS));
+        ESP_LOGI(TAG, "PT100: %.2f C (%s, fault 0x%02X) | Hall: %d D0: %u (ADC %s) | CAN: %s",
+                 pt100_ok ? t1 : NAN, pt100_ok ? "ok" : "unavailable", fault1,
+                 hall_raw, (unsigned)hall_d0, hall_valid ? "read" : "unavailable",
+                 can_sent ? "sent" : "unavailable");
+
+        vTaskDelayUntil(&last_sample, pdMS_TO_TICKS(LOOP_PERIOD_MS));
     }
 }

@@ -1,4 +1,4 @@
-/* Slave 2: two VL53L4CD, two MAX31865/PT100, ICM-42688-P, relay and CAN. */
+/* Slave 2: one VL53L4CD, PT100 #2, ICM-42688-P, relay and CAN. */
 
 #include <stdio.h>
 #include <stdint.h>
@@ -386,9 +386,6 @@ static const char *TAG = "SLAVE_2";
 #define I2C_TIMEOUT_MS          100
 
 #define LIDAR_DEFAULT_ADDRESS 0x29
-#define LIDAR_FIRST_ADDRESS 0x30
-#define LIDAR_XSHUT_1 GPIO_NUM_32
-#define LIDAR_XSHUT_2 GPIO_NUM_33
 #define IMU_ADDRESS 0x68
 #define SPI_BUS SPI2_HOST
 #define RTD_REF_OHMS 430.0f
@@ -489,38 +486,10 @@ static esp_err_t add_i2c(uint8_t address, i2c_master_dev_handle_t *handle)
 
 static void init_lidars(void)
 {
-    gpio_config_t cfg = { .pin_bit_mask = (1ULL << LIDAR_XSHUT_1) | (1ULL << LIDAR_XSHUT_2),
-        .mode = GPIO_MODE_OUTPUT, .pull_up_en = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE, .intr_type = GPIO_INTR_DISABLE };
-    /* Preload low before switching to output to avoid briefly enabling both sensors. */
-    gpio_set_level(LIDAR_XSHUT_1, 0); gpio_set_level(LIDAR_XSHUT_2, 0);
-    if (gpio_config(&cfg) != ESP_OK) { ESP_LOGE(TAG, "LiDAR XSHUT setup failed"); return; }
-    vTaskDelay(pdMS_TO_TICKS(10));
-    gpio_set_level(LIDAR_XSHUT_1, 1);
-    vTaskDelay(pdMS_TO_TICKS(20));
     esp_err_t err = add_i2c(LIDAR_DEFAULT_ADDRESS, &lidar_dev[0]);
     if (err == ESP_OK) err = vl53l4cd_init(&lidar[0], lidar_dev[0]);
-    if (err == ESP_OK) err = vl53l4cd_write_byte(&lidar[0], 0x0001, LIDAR_FIRST_ADDRESS);
-    if (lidar_dev[0]) {
-        esp_err_t remove_err = i2c_master_bus_rm_device(lidar_dev[0]);
-        lidar_dev[0] = NULL;
-        if (remove_err != ESP_OK) { gpio_set_level(LIDAR_XSHUT_1, 0); ESP_LOGE(TAG, "LiDAR handle removal failed"); return; }
-    }
-    if (err == ESP_OK) {
-        err = add_i2c(LIDAR_FIRST_ADDRESS, &lidar_dev[0]);
-        if (err == ESP_OK) {
-            lidar[0].i2c = lidar_dev[0];
-            err = i2c_master_probe(i2c_bus, LIDAR_FIRST_ADDRESS, I2C_TIMEOUT_MS);
-        }
-    }
-    if (err == ESP_OK) lidar_ready[0] = true;
-    else { gpio_set_level(LIDAR_XSHUT_1, 0); ESP_LOGE(TAG, "LiDAR 1 unavailable: %s", esp_err_to_name(err)); }
-    gpio_set_level(LIDAR_XSHUT_2, 1);
-    vTaskDelay(pdMS_TO_TICKS(20));
-    err = add_i2c(LIDAR_DEFAULT_ADDRESS, &lidar_dev[1]);
-    if (err == ESP_OK) err = vl53l4cd_init(&lidar[1], lidar_dev[1]);
-    lidar_ready[1] = err == ESP_OK;
-    if (err != ESP_OK) ESP_LOGE(TAG, "LiDAR 2 unavailable: %s", esp_err_to_name(err));
+    lidar_ready[0] = err == ESP_OK;
+    if (err != ESP_OK) ESP_LOGE(TAG, "LiDAR #2 unavailable: %s", esp_err_to_name(err));
 }
 
 static void init_imu(void)
@@ -569,14 +538,14 @@ static void init_rtds(void)
     esp_err_t err = spi_bus_initialize(SPI_BUS, &bus, SPI_DMA_CH_AUTO);
     if (err != ESP_OK) { ESP_LOGE(TAG, "SPI unavailable: %s", esp_err_to_name(err)); return; }
     const int cs[2] = {15, 13};
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 1; ++i) {
         spi_device_interface_config_t cfg = { .clock_speed_hz = 1000000, .mode = 1,
                                                .spics_io_num = cs[i], .queue_size = 1 };
         err = spi_bus_add_device(SPI_BUS, &cfg, &rtd[i]);
         /* Bias on, continuous conversion, clear faults, 50 Hz filter. */
         if (err == ESP_OK) err = reg_write(rtd[i], 0, (uint8_t)(0xC3 | (RTD_THREE_WIRE ? 0x10 : 0)));
         rtd_ready[i] = err == ESP_OK;
-        if (!rtd_ready[i]) ESP_LOGE(TAG, "PT100 #%d interface unavailable: %s", i + 1, esp_err_to_name(err));
+        if (!rtd_ready[i]) ESP_LOGE(TAG, "PT100 #2 interface unavailable: %s", esp_err_to_name(err));
     }
 }
 
@@ -670,6 +639,7 @@ static bool relay_init(void)
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
+    gpio_set_level(RELAY_DRIVER_GPIO, !RELAY_ACTIVE_LEVEL);
     if (gpio_config(&driver_cfg) != ESP_OK) return false;
     relay_set_output(false); /* Safe state even if later setup fails. */
     if (gpio_config(&feedback_cfg) != ESP_OK) return false;
@@ -689,7 +659,7 @@ static bool relay_can_rx_callback(twai_node_handle_t handle,
     twai_frame_t frame = {.buffer = command.data, .buffer_len = sizeof(command.data)};
     if (twai_node_receive_from_isr(handle, &frame) != ESP_OK)
         return false;
-    if (frame.header.ide || frame.header.id != CAN_ID_RELAY_COMMAND || frame.header.dlc != 8)
+    if (frame.header.ide || frame.header.rtr || frame.header.id != CAN_ID_RELAY_COMMAND || frame.header.dlc != 8)
         return false;
     if (!relay_ready || !relay_task_ready || relay_command_queue == NULL)
         return false;
@@ -889,9 +859,9 @@ void app_main(void)
     uint16_t seq = 0;
     while (1) {
         float temp[2] = {NAN, NAN}; uint8_t fault[2];
-        bool tv[2] = { read_rtd(0, &temp[0], &fault[0]), read_rtd(1, &temp[1], &fault[1]) };
+        bool tv[2] = { read_rtd(0, &temp[0], &fault[0]), false }; fault[1] = 0xff;
         int distance[2] = {-1, -1}; bool lv[2] = {false, false};
-        for (int i = 0; i < 2; ++i)
+        for (int i = 0; i < 1; ++i)
             lv[i] = lidar_ready[i] && vl53l4cd_read_distance_mm(&lidar[i], &distance[i], 60) == ESP_OK;
         int16_t motion[6] = {0}; bool iv = read_imu(motion);
         uint8_t tf[8] = {0}, lf[8] = {0}, af[8] = {0}, gf[8] = {0};
@@ -905,9 +875,9 @@ void app_main(void)
         af[6] = gf[6] = iv ? 1 : 0; af[7] = gf[7] = (uint8_t)seq;
         esp_err_t e0 = send_frame(0x200, tf), e1 = send_frame(0x201, lf);
         esp_err_t e2 = send_frame(0x203, af), e3 = send_frame(0x204, gf);
-        ESP_LOGI(TAG, "#%u | PT1=%.2f %s PT2=%.2f %s | LiDAR=%d/%d mm | IMU=%s | CAN=%s",
-                 seq, temp[0], tv[0] ? "ok" : "invalid", temp[1], tv[1] ? "ok" : "invalid",
-                 lv[0] ? distance[0] : -1, lv[1] ? distance[1] : -1, iv ? "ok" : "invalid",
+        ESP_LOGI(TAG, "#%u | PT2=%.2f %s | LiDAR2=%d mm | IMU=%s | CAN=%s",
+                 seq, temp[0], tv[0] ? "ok" : "invalid",
+                 lv[0] ? distance[0] : -1, iv ? "ok" : "invalid",
                  e0 == ESP_OK && e1 == ESP_OK && e2 == ESP_OK && e3 == ESP_OK ? "sent" : "unavailable");
         ++seq;
         vTaskDelay(pdMS_TO_TICKS(100));

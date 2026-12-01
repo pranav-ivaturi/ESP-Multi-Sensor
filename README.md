@@ -6,12 +6,12 @@ An ESP-IDF CAN/TWAI sensor network for ESP32-WROOM-32 DevKits. Four sensor nodes
 
 | Directory | Role | CAN IDs |
 | --- | --- | --- |
-| `slave 1` | ICM-42688 IMU, two MAX31865/PT100 inputs, analog/digital Hall | `0x100`–`0x102` |
-| `slave 2` | ADS1113, VL53L4CD, relay driver and feedback | `0x200`–`0x202`; accepts relay command `0x610` |
-| `slave 3` | Two GY-906 sensors, VL53L0X, analog pressure sensor | `0x300`–`0x302` |
-| `slave 4` | Two MAX31865/PT100 inputs and analog Hall | `0x400`–`0x401` |
-| `master` | Decodes node frames, logs them, republishes telemetry | `0x500`–`0x50A`; accepts `0x600` |
-| `telemetry` | CAN/LoRa bridge | receives `0x500`–`0x50A`; sends `0x600` |
+| `slave 1` | LiDAR #1, PT100 #1, Hall #1 | `0x100`–`0x102` |
+| `slave 2` | LiDAR #2, PT100 #2, IMU, relay driver and feedback | `0x200`–`0x204`; accepts relay command `0x610` |
+| `slave 3` | PT100 #3 and #4, Hall #2 | `0x300`–`0x302` |
+| `slave 4` | PT100 #5 and #6, pressure sensor | `0x400`–`0x401` |
+| `master` | Decodes node frames, logs them, republishes telemetry | `0x500`–`0x50C`; accepts `0x600` |
+| `telemetry` | CAN/LoRa bridge | receives `0x500`–`0x50C`; sends `0x600` |
 | `pilot` | LoRa receiver and USB-serial relay-command source | LoRa peer address `2` |
 
 ## Shared CAN standard
@@ -35,8 +35,6 @@ Replace `COMx` with the board's serial port. Use `Ctrl + ]` to leave the monitor
 The relay command route is Pilot → Telemetry (`0x600`) → Master (`0x610`) → Slave 2. Commands are sequence- and checksum-checked; GUI keepalives expire and Slave 2 opens the relay when its command timeout is reached. This is a firmware control path, not a substitute for independent hardware safety interlocks.
 
 Each node README documents its exact pins, protocol, and behavior.
-
-Slave 3 uses GPIO 21/22 for GY-906 #1, GPIO 25/26 for GY-906 #2, and a separate software I²C bus on GPIO 18/19 for the VL53L0X. See its wiring guide for pull-ups and the pressure sensor divider.
 
 ## Hardware wiring guides
 

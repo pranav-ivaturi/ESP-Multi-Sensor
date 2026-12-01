@@ -17,6 +17,8 @@
 static const char *TAG = "SLAVE4";
 #define RTD_REF_OHMS 430.0f
 #define RTD_NOMINAL_OHMS 100.0f
+/* Set to 1 only after verifying the divider and transfer function below. */
+#define PRESSURE_CALIBRATION_CONFIRMED 0
 /* Set to 0 for 2- or 4-wire probes; match the MAX31865 board jumpers. */
 #define RTD_THREE_WIRE 0
 #define CAN_TX GPIO_NUM_5
@@ -118,6 +120,10 @@ static bool read_pressure(int *raw, int *sensor_mv, int32_t *pa)
     if (adc_cali_raw_to_voltage(pressure_cali, *raw, &adc_mv) != ESP_OK) return false;
     *sensor_mv = adc_mv * 2; /* 10 kΩ / 10 kΩ divider */
     if (*sensor_mv < 500 || *sensor_mv > 4500) return false;
+    /* The installed sensor's transfer function has not been confirmed. */
+#if !PRESSURE_CALIBRATION_CONFIRMED
+    return false;
+#endif
     /* Match the existing standalone test; confirm sensor type and offset. */
     *pa = (int32_t)lroundf(((*sensor_mv - 500) / 4000.0f) * 1000000.0f - 101325.0f);
     return true;

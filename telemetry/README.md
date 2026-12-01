@@ -36,7 +36,7 @@ The radio UART is 9600 baud, with TX wired to RX in each direction. Verify 3.3 V
 
 ## Protocol
 
-The bridge accepts only Master telemetry IDs `0x500`–`0x50A`. It transmits up to four frames in this LoRa payload:
+The bridge accepts only Master telemetry IDs `0x500`–`0x50C`. It transmits up to four frames in this LoRa payload:
 
 ```text
 LM1,SEQ,COUNT,CAN_ID,LENGTH,DATA_HEX[,CAN_ID,LENGTH,DATA_HEX...]*CRC

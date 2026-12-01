@@ -20,7 +20,7 @@
 #define MAX_FRAMES 4
 #define POD_ADDRESS 1
 #define TLM_ID_MIN 0x500
-#define TLM_ID_MAX 0x50A
+#define TLM_ID_MAX 0x50C
 #define RELAY_HEARTBEAT_MS 250
 #define GUI_COMMAND_TIMEOUT_MS 1000
 
@@ -165,68 +165,47 @@ static void emit_raw_can(uint32_t id, uint8_t len, const uint8_t data[8])
 static void emit_sensor_json(uint32_t id, const uint8_t d[8])
 {
     switch (id) {
-    case 0x500: /* Original 0x100: IMU AX, AY, AZ, sequence; raw scale retained by Master protocol. */
-        printf("{\"type\":\"sensor\",\"can_id\":\"0x500\",\"sensor\":\"imu\",\"ax_raw\":%d,\"ay_raw\":%d,\"az_raw\":%d,\"sequence\":%u}\n",
-               be16s(&d[0]), be16s(&d[2]), be16s(&d[4]), be16u(&d[6]));
-        break;
-    case 0x501: /* Original 0x101: gyro GX/GY/GZ and Hall ADC. */
-        printf("{\"type\":\"sensor\",\"can_id\":\"0x501\",\"sensor\":\"gyro_hall\",\"gx_raw\":%d,\"gy_raw\":%d,\"gz_raw\":%d,\"hall_raw\":%u}\n",
-               be16s(&d[0]), be16s(&d[2]), be16s(&d[4]), be16u(&d[6]));
-        break;
-    case 0x502: /* Original 0x102: temperatures x100, Hall D0, RTD faults, status. */
-        printf("{\"type\":\"sensor\",\"can_id\":\"0x502\",\"sensor\":\"slave1_temp_status\",\"temperature1_c\":%.2f,\"temperature2_c\":%.2f,\"hall_d0\":%u,\"rtd1_fault\":%u,\"rtd2_fault\":%u,\"status\":%u}\n",
-               be16s(&d[0]) / 100.0, be16s(&d[2]) / 100.0, d[4], d[5], d[6], d[7]);
-        break;
-    case 0x503: /* Original 0x200: raw ADC, ADC mV, input mV, sequence. */
-        printf("{\"type\":\"sensor\",\"can_id\":\"0x503\",\"sensor\":\"dc_link_voltage\",\"raw_adc\":%d,\"adc_voltage_v\":%.3f,\"input_voltage_v\":%.3f,\"sequence\":%u}\n",
-               be16s(&d[0]), be16u(&d[2]) / 1000.0, be16u(&d[4]) / 1000.0, be16u(&d[6]));
-        break;
-    case 0x504: /* Original 0x300: four temperature values x100. */
-        printf("{\"type\":\"sensor\",\"can_id\":\"0x504\",\"sensor\":\"slave3_temperatures\",\"t1_ambient_c\":%.2f,\"t1_object_c\":%.2f,\"t2_ambient_c\":%.2f,\"t2_object_c\":%.2f}\n",
-               be16s(&d[0]) / 100.0, be16s(&d[2]) / 100.0,
-               be16s(&d[4]) / 100.0, be16s(&d[6]) / 100.0);
-        break;
-    case 0x505: { /* Original 0x301: LiDAR mm, pressure Pa, sequence. */
-        uint16_t lidar_mm = be16u(&d[0]);
-        uint32_t pressure_pa = be32u(&d[2]);
-        printf("{\"type\":\"sensor\",\"can_id\":\"0x505\",\"sensor\":\"distance_pressure\",\"lidar_mm\":%u,\"pressure_pa\":%" PRIu32 ",\"pressure_bar\":%.3f,\"sequence\":%u}\n",
-               lidar_mm, pressure_pa, pressure_pa / 100000.0, be16u(&d[6]));
-        break;
-    }
-    case 0x506: { /* Original 0x302: status bits. */
-        uint8_t s = d[0];
-        printf("{\"type\":\"sensor\",\"can_id\":\"0x506\",\"sensor\":\"slave3_status\",\"status\":%u,\"temp1_ok\":%s,\"temp2_ok\":%s,\"lidar_ok\":%s,\"pressure_ok\":%s}\n",
-               s, (s & 0x01) ? "true" : "false", (s & 0x02) ? "true" : "false",
-               (s & 0x04) ? "true" : "false", (s & 0x08) ? "true" : "false");
-        break;
-    }
-    case 0x507: /* Original 0x400: RTD temps x100, status, sequence. */
-        printf("{\"type\":\"sensor\",\"can_id\":\"0x507\",\"sensor\":\"slave4_rtd\",\"temperature1_c\":%.2f,\"temperature2_c\":%.2f,\"status\":%u,\"sequence\":%u}\n",
-               be16s(&d[0]) / 100.0, be16s(&d[2]) / 100.0, d[4], be16u(&d[5]));
-        break;
-    case 0x508: /* Original 0x401: Hall raw, mV, status, sequence. */
-        printf("{\"type\":\"sensor\",\"can_id\":\"0x508\",\"sensor\":\"slave4_hall\",\"hall_raw\":%u,\"hall_voltage_v\":%.3f,\"status\":%u,\"sequence\":%u}\n",
-               be16u(&d[0]), be16u(&d[2]) / 1000.0, d[4], be16u(&d[5]));
-        break;
-    case 0x509: { /* Original 0x201: Slave 2 signed LiDAR distance, sequence, status. */
-        int16_t distance_mm = be16s(&d[0]);
-        if (distance_mm < 0)
-            printf("{\"type\":\"sensor\",\"can_id\":\"0x509\",\"sensor\":\"slave2_lidar\",\"available\":false,\"status\":%u,\"sequence\":%u}\n",
-                   d[4], be16u(&d[2]));
-        else
-            printf("{\"type\":\"sensor\",\"can_id\":\"0x509\",\"sensor\":\"slave2_lidar\",\"available\":true,\"distance_mm\":%d,\"status\":%u,\"sequence\":%u}\n",
-                   distance_mm, d[4], be16u(&d[2]));
-        break;
-    }
-    case 0x50A: /* Original 0x202: Slave 2 relay command/output/feedback state. */
+    case 0x500:
+        printf("{\"type\":\"sensor\",\"sensor\":\"lidar1\",\"distance_mm\":%u,\"valid\":%s,\"sequence\":%u}\n",
+               be16u(d), be16u(d) != 0xffff ? "true" : "false", be16u(d+6)); break;
+    case 0x501:
+        printf("{\"type\":\"sensor\",\"sensor\":\"hall1\",\"raw\":%u}\n", be16u(d+6)); break;
+    case 0x502:
+        printf("{\"type\":\"sensor\",\"sensor\":\"slave1_status\",\"pt1_c\":%.2f,\"hall_d0\":%u,\"fault\":%u,\"status\":%u}\n",
+               be16s(d)/100.0, d[4], d[5], d[7]); break;
+    case 0x503:
+        printf("{\"type\":\"sensor\",\"sensor\":\"pt100_2\",\"temperature_c\":%.2f,\"valid\":%s,\"fault\":%u,\"sequence\":%u}\n",
+               be16s(d)/100.0, (d[6]&1) ? "true" : "false", d[4], d[7]); break;
+    case 0x504:
+        printf("{\"type\":\"sensor\",\"sensor\":\"slave3_temperatures\",\"pt3_c\":%.2f,\"pt3_valid\":%s,\"pt4_c\":%.2f,\"pt4_valid\":%s,\"fault3\":%u,\"fault4\":%u,\"sequence\":%u}\n",
+               be16s(d)/100.0, be16u(d) != 0x8000 ? "true" : "false",
+               be16s(d+2)/100.0, be16u(d+2) != 0x8000 ? "true" : "false",
+               d[4], d[5], be16u(d+6)); break;
+    case 0x505:
+        printf("{\"type\":\"sensor\",\"sensor\":\"hall2\",\"raw\":%u,\"valid\":%s,\"d0\":%u,\"sequence\":%u}\n",
+               be16u(d), be16u(d) != 0xffff ? "true" : "false", d[4], be16u(d+6)); break;
+    case 0x506:
+        printf("{\"type\":\"sensor\",\"sensor\":\"slave3_status\",\"status\":%u,\"sequence\":%u}\n", d[0], be16u(d+6)); break;
+    case 0x507:
+        printf("{\"type\":\"sensor\",\"sensor\":\"slave4_rtd\",\"pt5_c\":%.2f,\"pt6_c\":%.2f,\"status\":%u,\"sequence\":%u}\n",
+               be16s(d)/100.0, be16s(d+2)/100.0, d[4], be16u(d+5)); break;
+    case 0x508:
+        printf("{\"type\":\"sensor\",\"sensor\":\"pressure\",\"pressure_pa\":%" PRId32 ",\"valid\":%s,\"sequence\":%u}\n",
+               (int32_t)be32u(d), (d[4]&1) ? "true" : "false", be16u(d+5)); break;
+    case 0x509:
+        printf("{\"type\":\"sensor\",\"sensor\":\"lidar2\",\"distance_mm\":%u,\"valid\":%s,\"sequence\":%u}\n",
+               be16u(d), (d[4]&1) ? "true" : "false", be16u(d+6)); break;
+    case 0x50A:
         printf("{\"type\":\"relay_status\",\"can_id\":\"0x50A\",\"requested_on\":%s,\"output_on\":%s,\"feedback_closed\":%s,\"command_fresh\":%s,\"faults\":%u,\"sequence\":%u,\"command_age_ms\":%u}\n",
-               (d[0] & 0x01) ? "true" : "false", (d[0] & 0x02) ? "true" : "false",
-               (d[0] & 0x04) ? "true" : "false", (d[0] & 0x10) ? "true" : "false",
-               d[1], be16u(&d[2]), be16u(&d[4]));
-        break;
-    default:
-        printf("{\"type\":\"sensor\",\"can_id\":\"0x%03" PRIX32 "\",\"sensor\":\"unknown\"}\n", id);
-        break;
+               (d[0]&1) ? "true" : "false", (d[0]&2) ? "true" : "false",
+               (d[0]&4) ? "true" : "false", (d[0]&16) ? "true" : "false",
+               d[1], be16u(d+2), be16u(d+4)); break;
+    case 0x50B:
+    case 0x50C:
+        printf("{\"type\":\"sensor\",\"sensor\":\"%s\",\"x_raw\":%d,\"y_raw\":%d,\"z_raw\":%d,\"valid\":%s,\"sequence\":%u}\n",
+               id == 0x50B ? "imu_accel" : "imu_gyro", be16s(d), be16s(d+2), be16s(d+4),
+               (d[6]&1) ? "true" : "false", d[7]); break;
+    default: break;
     }
 }
 

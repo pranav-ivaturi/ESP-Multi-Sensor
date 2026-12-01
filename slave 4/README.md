@@ -17,11 +17,13 @@ The PT100 settings assume 430 Ω reference resistors, four-wire connections and 
 
 ## Pressure conversion
 
+Pressure is reported invalid until the sensor's transfer function is verified and `PRESSURE_CALIBRATION_CONFIRMED` is set to 1. The serial log still shows the measured sensor voltage.
+
 The code carries over the standalone pressure test's **unverified assumption**: 0.5–4.5 V maps linearly to 0–1 MPa, with 101325 Pa subtracted. Confirm the exact sensor model, range, transfer function and whether it reports gauge or absolute pressure before relying on this conversion. Do not subtract atmospheric pressure from a gauge sensor unless the sensor documentation requires it. A successful ADC reading cannot prove that the sensor is connected or calibrated; validate against a known reference. Readings outside the assumed 0.5–4.5 V range are marked invalid. Calibration failure also marks pressure invalid.
 
 ## CAN frames
 
-Standard 11-bit IDs at 500 kbit/s; eight-byte frames, big-endian. The PT100 format at `0x400` is retained, but **0x401 now carries pressure instead of Hall data**. Master, Telemetry and Pilot must be updated to decode pressure correctly.
+Standard 11-bit IDs at 500 kbit/s; eight-byte frames, big-endian. The PT100 format at `0x400` is retained, and `0x401` carries pressure. Use the matching Master, Telemetry and Pilot code from this revision.
 
 | ID | Payload |
 | --- | --- |

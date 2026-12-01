@@ -23,7 +23,7 @@
 #define CAN_QUEUE_LEN 64
 #define CAN_DLEN 8
 #define TLM_ID_MIN 0x500
-#define TLM_ID_MAX 0x50A
+#define TLM_ID_MAX 0x50C
 #define RELAY_COMMAND_CAN_ID 0x600
 #define RELAY_COMMAND_MAGIC 0xA5
 #define RELAY_COMMAND_TRAILER 0x5A
@@ -106,7 +106,7 @@ static bool can_rx_callback(twai_node_handle_t handle,
         return false;
 
     /* Reject extended frames and all original Slave IDs. */
-    if (f.header.ide || !is_master_telemetry_id(f.header.id))
+    if (f.header.ide || f.header.rtr || f.header.dlc != CAN_DLEN || !is_master_telemetry_id(f.header.id))
         return false;
 
     /* Master protocol defines all published telemetry frames as 8-byte Classical CAN. */
@@ -142,7 +142,7 @@ static bool can_init(void)
     if (err != ESP_OK) return false;
     err = twai_node_enable(can_node);
     if (err != ESP_OK) return false;
-    ESP_LOGI(TAG, "CAN bridge: %d bps, TX=%d RX=%d, Master IDs 0x500-0x50A",
+    ESP_LOGI(TAG, "CAN bridge: %d bps, TX=%d RX=%d, Master IDs 0x500-0x50C",
              CAN_BITRATE, CAN_TX_GPIO, CAN_RX_GPIO);
     return true;
 }
@@ -168,14 +168,23 @@ static bool lora_uart_init(void)
 /* GUI/Pilot command: LC1,<sequence>,<0|1>*<CRC16>. Only LoRa source 2 is accepted. */
 static void forward_relay_command(uint16_t sequence, uint8_t requested_state)
 {
-    uint8_t data[8] = {RELAY_COMMAND_MAGIC, requested_state, 0, 0, 'G', 'U', 0,
-                       RELAY_COMMAND_TRAILER};
+    static uint8_t data[8];
+    static twai_frame_t frame;
+    static bool stalled;
+    if (stalled) return;
+    data[0] = RELAY_COMMAND_MAGIC; data[1] = requested_state;
+    data[4] = 'G'; data[5] = 'U'; data[7] = RELAY_COMMAND_TRAILER;
     data[2] = (uint8_t)(sequence >> 8);
     data[3] = (uint8_t)sequence;
     data[6] = relay_command_checksum(data);
-    twai_frame_t frame = {.header.id = RELAY_COMMAND_CAN_ID, .header.ide = false,
+    frame = (twai_frame_t){.header.id = RELAY_COMMAND_CAN_ID, .header.ide = false,
                           .buffer = data, .buffer_len = sizeof(data)};
-    if (twai_node_transmit(can_node, &frame, 20) != ESP_OK)
+    esp_err_t err = twai_node_transmit(can_node, &frame, 20);
+    if (err == ESP_OK) {
+        err = twai_node_transmit_wait_all_done(can_node, 100);
+        if (err != ESP_OK) stalled = true;
+    }
+    if (err != ESP_OK)
         ESP_LOGW(TAG, "Relay command could not be forwarded to Master");
 }
 
@@ -329,5 +338,5 @@ void app_main(void)
     ESP_LOGW(TAG, "Pod RYLR993 address=1; Pilot address=2; band=865 MHz; match radio parameters");
     if (xTaskCreate(telemetry_task, "telemetry_task", 6144, NULL, 8, NULL) != pdPASS)
         ESP_LOGE(TAG, "Telemetry uplink DISCONNECTED: task unavailable");
-    ESP_LOGI(TAG, "Ready: CAN telemetry 0x500-0x50A%s", lora_ready ? " with LoRa uplink" : "; LoRa offline");
+    ESP_LOGI(TAG, "Ready: CAN telemetry 0x500-0x50C%s", lora_ready ? " with LoRa uplink" : "; LoRa offline");
 }
