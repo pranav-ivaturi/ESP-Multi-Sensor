@@ -240,7 +240,7 @@ static void lora_command_receive_task(void *arg)
             src != PILOT_ADDRESS || declared == 0 || declared >= sizeof(line)) continue;
         if (payload[declared] != ',') continue;
         payload[declared] = '\0';
-        process_relay_payload(payload);
+        ESP_LOGW(TAG, "Relay command ignored: Slave 2 relay removed");
     }
 }
 

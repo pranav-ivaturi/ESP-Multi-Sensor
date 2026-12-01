@@ -31,7 +31,7 @@ Use a transceiver with 3.3 V-compatible logic and set any enable/standby pins ac
 | Node input IDs | Master telemetry IDs |
 | --- | --- |
 | Slave 1: `0x100`–`0x102` | `0x500`–`0x502` |
-| Slave 2: `0x200`–`0x204` | `0x503`, `0x509`, `0x50A`, `0x50B`, `0x50C` |
+| Slave 2: `0x200`, `0x201`, `0x203`, `0x204` | `0x503`, `0x509`, `0x50B`, `0x50C` |
 | Slave 3: `0x300`–`0x302` | `0x504`–`0x506` |
 | Slave 4: `0x400`–`0x401` | `0x507`–`0x508` |
 
@@ -39,7 +39,7 @@ The Master republishes the original payload unchanged. It tracks the last receiv
 
 ## Relay-control path
 
-The Master accepts only valid, sequence-ordered relay keepalives on `0x600` from Telemetry. It sends the corresponding checked command on `0x610` to Slave 2 every 250 ms. If the GUI/Telemetry control path has been stale for one second, the Master requests OFF. This firmware logic is not an independent safety system.
+Relay control has been removed from Slave 2. The Master no longer sends relay commands to that node.
 
 ## Build and flash
 

@@ -7,12 +7,12 @@ An ESP-IDF CAN/TWAI sensor network for ESP32-WROOM-32 DevKits. Four sensor nodes
 | Directory | Role | CAN IDs |
 | --- | --- | --- |
 | `slave 1` | LiDAR #1, PT100 #1, Hall #1 | `0x100`–`0x102` |
-| `slave 2` | LiDAR #2, PT100 #2, IMU, relay driver and feedback | `0x200`–`0x204`; accepts relay command `0x610` |
+| `slave 2` | LiDAR #2, PT100 #2, IMU | `0x200`, `0x201`, `0x203`, `0x204` |
 | `slave 3` | PT100 #3 and #4, Hall #2 | `0x300`–`0x302` |
 | `slave 4` | PT100 #5 and #6, pressure sensor | `0x400`–`0x401` |
-| `master` | Decodes node frames, logs them, republishes telemetry | `0x500`–`0x50C`; accepts `0x600` |
-| `telemetry` | CAN/LoRa bridge | receives `0x500`–`0x50C`; sends `0x600` |
-| `pilot` | LoRa receiver and USB-serial relay-command source | LoRa peer address `2` |
+| `master` | Decodes node frames, logs them, republishes telemetry | `0x500`–`0x50C` |
+| `telemetry` | CAN/LoRa bridge | receives `0x500`–`0x50C` |
+| `pilot` | LoRa receiver and USB-serial telemetry output | LoRa peer address `2` |
 
 ## Shared CAN standard
 
@@ -30,9 +30,7 @@ idf.py -p COMx flash monitor
 
 Replace `COMx` with the board's serial port. Use `Ctrl + ]` to leave the monitor. A successful build does not constitute hardware or end-to-end network validation.
 
-## Relay safety
-
-The relay command route is Pilot → Telemetry (`0x600`) → Master (`0x610`) → Slave 2. Commands are sequence- and checksum-checked; GUI keepalives expire and Slave 2 opens the relay when its command timeout is reached. This is a firmware control path, not a substitute for independent hardware safety interlocks.
+Slave 2 no longer supports relay control. The Pilot rejects relay requests, Telemetry ignores them, and the Master does not send relay commands. Update all three along with Slave 2 for this behavior.
 
 Each node README documents its exact pins, protocol, and behavior.
 

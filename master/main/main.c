@@ -25,9 +25,7 @@
  *    - Prints decoded sensor data
  *    - Tracks slave communication
  *
- *  RELAY CONTROL
- *    Validated GUI keepalives arrive through Telemetry, are forwarded to
- *    Slave 2, and expire to an OFF command when the control path is stale.
+ *  Slave 2 no longer controls a relay.
  *
  * ============================================================
  */
@@ -252,7 +250,6 @@ static uint32_t master_telemetry_id(uint32_t slave_id)
         case S1_ID_TEMP_STATUS:       return 0x502;
         case S2_ID_ADC:               return 0x503;
         case S2_ID_LIDAR:             return 0x509;
-        case S2_ID_RELAY_STATUS:      return TLM_ID_RELAY_STATUS;
         case 0x203:                   return 0x50B;
         case 0x204:                   return 0x50C;
         case S3_ID_TEMPERATURE:       return 0x504;
@@ -571,9 +568,6 @@ static void decode_slave2(const can_rx_message_t *m)
         ESP_LOGI(TAG, "S2 | IMU %s raw=%d,%d,%d valid=%u seq=%u",
                  m->id == 0x203 ? "accel" : "gyro", read_be_signed16(d),
                  read_be_signed16(d+2), read_be_signed16(d+4), d[6]&1, d[7]); break;
-    case S2_ID_RELAY_STATUS:
-        ESP_LOGI(TAG, "S2 | relay state=0x%02X faults=0x%02X seq=%u age=%u ms",
-                 d[0], d[1], read_be16(d+2), read_be16(d+4)); break;
     }
 }
 
@@ -638,7 +632,6 @@ static void process_can_message(
 
         case S2_ID_ADC:
         case S2_ID_LIDAR:
-        case S2_ID_RELAY_STATUS:
         case 0x203:
         case 0x204:
 
@@ -648,10 +641,6 @@ static void process_can_message(
 
             decode_slave2(message);
 
-            break;
-
-        case TLM_ID_RELAY_COMMAND:
-            handle_telemetry_relay_command(message);
             break;
 
 
@@ -888,14 +877,7 @@ void app_main(void)
         NULL
     );
 
-    xTaskCreate(
-        relay_command_task,
-        "relay_command",
-        3072,
-        NULL,
-        8,
-        NULL
-    );
+    /* Slave 2 no longer controls a relay; do not transmit relay commands. */
 
 
     ESP_LOGI(

@@ -339,10 +339,9 @@ void app_main(void)
     printf("{\"type\":\"info\",\"message\":\"JSON on USB serial; Pilot RYLR993 address=2; expected pod source=1\"}\n");
     if (xTaskCreate(receive_task, "lora_rx", 6144, NULL, 8, NULL) != pdPASS)
         printf("{\"type\":\"status\",\"lora\":\"DISCONNECTED\",\"reason\":\"rx_task\"}\n");
-    bool gui_task_started = xTaskCreate(gui_relay_command_task, "gui_relay", 4096, NULL, 8, NULL) == pdPASS;
-    bool keepalive_task_started = gui_task_started &&
-        xTaskCreate(relay_keepalive_task, "relay_keepalive", 3072, NULL, 9, NULL) == pdPASS;
-    relay_bridge_ready = gui_task_started && keepalive_task_started;
-    if (!relay_bridge_ready)
+    relay_bridge_ready = false;
+    if (xTaskCreate(gui_relay_command_task, "gui_relay", 4096, NULL, 8, NULL) != pdPASS)
         printf("{\"type\":\"status\",\"relay_bridge\":\"DISCONNECTED\",\"reason\":\"task\"}\n");
+    else
+        printf("{\"type\":\"status\",\"relay_bridge\":\"DISCONNECTED\",\"reason\":\"relay_removed\"}\n");
 }

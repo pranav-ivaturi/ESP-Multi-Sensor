@@ -1,6 +1,6 @@
 # ESP Multi Sensor — Telemetry
 
-ESP32-WROOM-32 CAN-to-LoRa bridge. It receives Master-republished CAN telemetry, batches it for a RYLR993 module, and forwards validated Pilot relay keepalives to the Master.
+ESP32-WROOM-32 CAN-to-LoRa bridge. It receives Master-republished CAN telemetry and batches it for a RYLR993 module.
 
 ## Connections
 
@@ -42,7 +42,7 @@ The bridge accepts only Master telemetry IDs `0x500`–`0x50C`. It transmits up 
 LM1,SEQ,COUNT,CAN_ID,LENGTH,DATA_HEX[,CAN_ID,LENGTH,DATA_HEX...]*CRC
 ```
 
-`CRC` is CRC-16/CCITT-FALSE over the text before `*`. Valid relay controls must arrive from LoRa address 2 as `LC1,SEQ,STATE*CRC`, with `STATE` `0` or `1`. Malformed, duplicate, stale, or checksum-invalid commands are ignored; accepted commands become CAN ID `0x600` for the Master.
+`CRC` is CRC-16/CCITT-FALSE over the text before `*`. Relay commands are ignored because Slave 2 no longer controls a relay.
 
 ## Build and flash
 
