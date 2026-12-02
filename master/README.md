@@ -37,9 +37,11 @@ Use a transceiver with 3.3 V-compatible logic and set any enable/standby pins ac
 
 The Master republishes the original payload unchanged. It tracks the last receive time for each slave and reports its communication state.
 
+`0x50A` is reserved by legacy relay-status code but is not published by the current Master. Thus the active Master telemetry IDs are `0x500`–`0x509` and `0x50B`–`0x50C`.
+
 ## Relay-control path
 
-Relay control has been removed from Slave 2. The Master no longer sends relay commands to that node.
+Relay control has been removed from Slave 2. Although legacy relay helper functions remain in the source, `app_main` does not start the relay task, so the Master does not send relay commands to that node.
 
 ## Build and flash
 
