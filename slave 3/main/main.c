@@ -18,6 +18,10 @@ static const char *TAG = "SLAVE3";
 #define RTD_NOMINAL_OHMS 100.0f
 /* Set to 0 for 2- or 4-wire probes; match the MAX31865 board jumpers. */
 #define RTD_THREE_WIRE 1
+/* Test mode: set to 0 and rebuild when the real PT100 converters are fitted. */
+#define SIMULATE_PT100 1
+#define SIMULATED_PT3_C 25.0f
+#define SIMULATED_PT4_C 30.0f
 #define CAN_TX GPIO_NUM_5
 #define CAN_RX GPIO_NUM_4
 static spi_device_handle_t rtd[2];
@@ -130,14 +134,25 @@ static bool send_frame(uint32_t id, uint8_t data[8])
 
 void app_main(void)
 {
-    init_rtds(); init_halls(); can_ready = init_can();
+    if (!SIMULATE_PT100) init_rtds();
+    else ESP_LOGW(TAG, "PT100 TEST MODE: simulated temperatures; CAN temperatures invalid");
+    init_halls(); can_ready = init_can();
     vTaskDelay(pdMS_TO_TICKS(100));
     uint16_t seq = 0;
     /* Persistent buffers remain valid even if transmission times out. */
     static uint8_t txdata[3][8];
+    TickType_t last_sample = xTaskGetTickCount();
     while (1) {
         float t[2] = {NAN, NAN}; uint8_t fault[2];
-        bool tv[2] = {read_rtd(0, &t[0], &fault[0]), read_rtd(1, &t[1], &fault[1])};
+        bool tv[2] = {false, false};
+        fault[0] = fault[1] = 0xff;
+        if (SIMULATE_PT100) {
+            t[0] = SIMULATED_PT3_C;
+            t[1] = SIMULATED_PT4_C;
+        } else {
+            tv[0] = read_rtd(0, &t[0], &fault[0]);
+            tv[1] = read_rtd(1, &t[1], &fault[1]);
+        }
         int h[2] = {0, 0};
         bool hv[2] = {hall_adc_ready[0] && adc_oneshot_read(adc, ADC_CHANNEL_6, &h[0]) == ESP_OK, false};
         int d0 = hall_gpio_ready ? gpio_get_level(GPIO_NUM_27) : 0;
@@ -151,13 +166,15 @@ void app_main(void)
         halls[4] = d0; halls[5] = d1; put16(halls+6, seq);
         status[0] = (tv[0] ? 1 : 0) | (tv[1] ? 2 : 0) | (hv[0] ? 4 : 0) | (hv[1] ? 8 : 0) | (hall_gpio_ready ? 16 : 0);
         for (int i = 1; i < 6; ++i) status[i] = 0;
+        status[1] = SIMULATE_PT100 ? 0x03 : 0;
         put16(status+6, seq);
         if (!can_stalled) for (int i = 0; i < 8; ++i) { txdata[0][i] = temps[i]; txdata[1][i] = halls[i]; txdata[2][i] = status[i]; }
         bool sent1 = send_frame(0x300, txdata[0]), sent2 = send_frame(0x301, txdata[1]), sent3 = send_frame(0x302, txdata[2]);
-        ESP_LOGI(TAG, "#%u PT3=%.2f (%s, %02x) PT4=%.2f (%s, %02x) Hall2=%d/%d CAN=%s",
-                 seq, t[0], tv[0] ? "ok" : "invalid", fault[0], t[1], tv[1] ? "ok" : "invalid", fault[1],
-                 h[0], d0, sent1 && sent2 && sent3 ? "ok" : "unavailable");
+        ESP_LOGI(TAG, "#%u PT3=%.2f (%s, %02x) PT4=%.2f (%s, %02x) Hall2=%d/%d (ADC %s) CAN=%s",
+                 seq, t[0], SIMULATE_PT100 ? "SIMULATED" : (tv[0] ? "ok" : "invalid"), fault[0],
+                 t[1], SIMULATE_PT100 ? "SIMULATED" : (tv[1] ? "ok" : "invalid"), fault[1],
+                 h[0], d0, hv[0] ? "read" : "unavailable", sent1 && sent2 && sent3 ? "sent" : "unavailable");
         ++seq;
-        vTaskDelay(pdMS_TO_TICKS(100));
+        vTaskDelayUntil(&last_sample, pdMS_TO_TICKS(1000));
     }
 }

@@ -2,6 +2,8 @@
 
 This ESP32 node reads PT100 #3 and #4 through two MAX31865 converters and one Hall sensor, system-wide Hall #2. All sensor and CAN code is in `main/main.c`.
 
+PT100 test mode is currently enabled: the serial log shows simulated 25 °C and 30 °C. No PT100 converters are initialized. CAN temperature fields are deliberately marked invalid, and status frame `0x302` byte 1 bits 0 and 1 indicate simulation, so existing receivers do not treat test values as real measurements. Set `SIMULATE_PT100` to 0 and rebuild when the real probes and converters are fitted.
+
 ## Wiring
 
 | Connection | ESP32 GPIO |
@@ -22,10 +24,10 @@ Standard 11-bit IDs at 500 kbit/s; all frames contain eight bytes and multi-byte
 | --- | --- |
 | 0x300 | bytes 0–1 PT100 #3, 2–3 PT100 #4 (signed °C ×100, invalid 0x8000); bytes 4–5 fault registers; bytes 6–7 sequence |
 | 0x301 | bytes 0–1 Hall #2 A0 (raw ADC, invalid 0xFFFF); bytes 2–3 invalid; byte 4 D0 level, byte 5 reserved; bytes 6–7 sequence |
-| 0x302 | byte 0 status: bits 0–1 temperatures valid, bit 2 ADC read valid, bit 4 digital input configured; bytes 1–5 reserved, bytes 6–7 sequence |
+| 0x302 | byte 0 status: bits 0–1 real temperatures valid, bit 2 ADC read valid, bit 4 digital input configured; byte 1 bits 0–1 simulated PT100s; bytes 2–5 reserved, bytes 6–7 sequence |
 
-An ADC read or GPIO setup succeeding does not prove the Hall module is connected. SPI transfers and a clear fault register cannot reliably prove a MAX31865 is physically present. Check the actual wiring and readings. Sensor initialization is not automatically retried. A CAN completion timeout stops further CAN transmissions until restart, while local readings continue.
+The loop targets one reading per second. An ADC read or GPIO setup succeeding does not prove the Hall module is connected. SPI transfers and a clear fault register cannot reliably prove a MAX31865 is physically present. Check the actual wiring and readings. Sensor initialization is not automatically retried. A CAN completion timeout stops further CAN transmissions until restart, while local readings continue.
 
 ## Build and test
 
-In an ESP-IDF v6 terminal run `idf.py set-target esp32`, `idf.py build`, then `idf.py -p COMx flash monitor`. Check wiring and validate both channels individually before relying on readings.
+Install a complete ESP-IDF v6 toolchain and open its ESP-IDF terminal. From this folder run `idf.py build`, then `idf.py -p COMx flash monitor` after identifying the board's port. The project targets the original ESP32 and builds only its required components. Check wiring and validate both channels individually before relying on readings.
