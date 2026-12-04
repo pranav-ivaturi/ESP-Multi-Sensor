@@ -37,11 +37,17 @@ Use a transceiver with 3.3 V-compatible logic and set any enable/standby pins ac
 
 The Master republishes the original payload unchanged. It tracks the last receive time for each slave and reports its communication state.
 
+The status log reports telemetry transmit successes and failures and cumulative `RX drops` when the receive queue is full. A processing-task creation failure is logged and stops startup; a status-task failure is also logged. A CAN transmit-completion timeout stops subsequent Master transmissions until restart.
+
 `0x50A` is reserved by legacy relay-status code but is not published by the current Master. Thus the active Master telemetry IDs are `0x500`–`0x509` and `0x50B`–`0x50C`.
 
 ## Relay-control path
 
 Relay control has been removed from Slave 2. Although legacy relay helper functions remain in the source, `app_main` does not start the relay task, so the Master does not send relay commands to that node.
+
+## Pressure-drop event
+
+Detection is disabled until `BRAKE_DROP_THRESHOLD_PA` and `BRAKE_DROP_WINDOW_MS` in `main/main.c` are both set to positive values. One bar is 100,000 Pa. The detector compares valid Slave 4 pressure readings against a baseline within the configured window; an invalid, stale or out-of-order reading clears that baseline. Slave 4 reports roughly once per second, so the window must accommodate that sampling interval and its jitter. A drop of at least the threshold latches a pressure-drop event until Master restarts; while valid pressure frames continue, Master repeatedly sends the event on CAN ID `0x50E`. The event does not distinguish normal from emergency braking or indicate release. A pressure drop is an inference, not independent proof that the brakes applied. Confirm the sensor, threshold and timing on the actual system before relying on this indication.
 
 ## Build and flash
 
@@ -52,3 +58,5 @@ idf.py -p COMx flash monitor
 ```
 
 Run in an ESP-IDF v6 environment, replace `COMx` with the board port, and exit with `Ctrl + ]`. A build does not prove physical CAN or LoRa operation.
+
+The latest changes have not yet been build-verified: the local compiler failed its CMake test with Windows error 5. Validate the complete network on hardware after a successful build.

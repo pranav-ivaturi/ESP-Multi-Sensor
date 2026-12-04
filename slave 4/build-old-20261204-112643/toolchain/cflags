@@ -1,0 +1,6 @@
+-Wno-frame-address
+-mlongcalls
+-fno-builtin-memcpy
+-fno-builtin-memset
+-fno-builtin-bzero
+"-specs=C:/Users/Prana/Documents/LOOP/ESP Multi Sensor/slave 4/build/specs/picolibc.specs"

@@ -1,5 +1,4 @@
 #include <stdio.h>
-#include <stdio.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -23,10 +22,16 @@
 #define TLM_ID_MAX 0x50C
 #define RELAY_HEARTBEAT_MS 250
 #define GUI_COMMAND_TIMEOUT_MS 1000
+#define TELEMETRY_TIMEOUT_MS 5000
 
 static uint32_t packets_received, packets_lost, bad_crc, malformed, duplicate_old;
 static uint32_t last_seq;
 static bool have_seq;
+static TickType_t last_packet_tick;
+static TickType_t last_data_tick;
+static bool telemetry_connected;
+static bool telemetry_seen;
+static bool master_status_known, master_connected;
 static int64_t rssi_sum, snr_sum;
 static uint32_t radio_samples;
 static volatile bool gui_relay_requested;
@@ -185,13 +190,18 @@ static void emit_sensor_json(uint32_t id, const uint8_t d[8])
         printf("{\"type\":\"sensor\",\"sensor\":\"hall2\",\"raw\":%u,\"valid\":%s,\"d0\":%u,\"sequence\":%u}\n",
                be16u(d), be16u(d) != 0xffff ? "true" : "false", d[4], be16u(d+6)); break;
     case 0x506:
-        printf("{\"type\":\"sensor\",\"sensor\":\"slave3_status\",\"status\":%u,\"sequence\":%u}\n", d[0], be16u(d+6)); break;
+        printf("{\"type\":\"sensor\",\"sensor\":\"slave3_status\",\"status\":%u,\"simulation_flags\":%u,\"sequence\":%u}\n", d[0], d[1], be16u(d+6)); break;
     case 0x507:
         printf("{\"type\":\"sensor\",\"sensor\":\"slave4_rtd\",\"pt5_c\":%.2f,\"pt6_c\":%.2f,\"status\":%u,\"sequence\":%u}\n",
                be16s(d)/100.0, be16s(d+2)/100.0, d[4], be16u(d+5)); break;
     case 0x508:
-        printf("{\"type\":\"sensor\",\"sensor\":\"pressure\",\"pressure_pa\":%" PRId32 ",\"valid\":%s,\"sequence\":%u}\n",
-               (int32_t)be32u(d), (d[4]&1) ? "true" : "false", be16u(d+5)); break;
+        if (d[4] & 1)
+            printf("{\"type\":\"sensor\",\"sensor\":\"pressure\",\"pressure_bar\":%.5f,\"pressure_pa\":%" PRId32 ",\"valid\":true,\"sequence\":%u}\n",
+                   (int32_t)be32u(d) / 100000.0, (int32_t)be32u(d), be16u(d+5));
+        else
+            printf("{\"type\":\"sensor\",\"sensor\":\"pressure\",\"pressure_bar\":null,\"pressure_pa\":%" PRId32 ",\"valid\":false,\"sequence\":%u}\n",
+                   (int32_t)be32u(d), be16u(d+5));
+        break;
     case 0x509:
         printf("{\"type\":\"sensor\",\"sensor\":\"lidar2\",\"distance_mm\":%u,\"valid\":%s,\"sequence\":%u}\n",
                be16u(d), (d[4]&1) ? "true" : "false", be16u(d+6)); break;
@@ -205,6 +215,10 @@ static void emit_sensor_json(uint32_t id, const uint8_t d[8])
         printf("{\"type\":\"sensor\",\"sensor\":\"%s\",\"x_raw\":%d,\"y_raw\":%d,\"z_raw\":%d,\"valid\":%s,\"sequence\":%u}\n",
                id == 0x50B ? "imu_accel" : "imu_gyro", be16s(d), be16s(d+2), be16s(d+4),
                (d[6]&1) ? "true" : "false", d[7]); break;
+    case 0x50E:
+        if (memcmp(d, "BRK\1\1\0\0\0", 8) == 0)
+            printf("{\"type\":\"brake_event\",\"event\":\"pressure_drop_detected\",\"message\":\"Brakes applied (pressure drop detected)\"}\n");
+        break;
     default: break;
     }
 }
@@ -223,6 +237,16 @@ static void emit_stats(void)
            packets_received, packets_lost, rp, lp, ar, as, bad_crc, malformed, duplicate_old);
 }
 
+static void mark_telemetry_received(void)
+{
+    last_packet_tick = xTaskGetTickCount();
+    telemetry_seen = true;
+    if (!telemetry_connected) {
+        telemetry_connected = true;
+        printf("{\"type\":\"link_status\",\"link\":\"telemetry\",\"connected\":true}\n");
+    }
+}
+
 static void process_payload(char *p, int rssi, int snr)
 {
     char *star = strrchr(p, '*');
@@ -232,6 +256,19 @@ static void process_payload(char *p, int rssi, int snr)
     uint16_t calc = crc16_ccitt_false((const uint8_t *)p, (size_t)(star - p));
     if (calc != (uint16_t)given) { bad_crc++; return; }
     *star = '\0';
+
+    if (strcmp(p, "LS1,0") == 0 || strcmp(p, "LS1,1") == 0) {
+        bool connected = p[4] == '1';
+        mark_telemetry_received();
+        if (!master_status_known || connected != master_connected) {
+            master_status_known = true;
+            master_connected = connected;
+            printf("{\"type\":\"link_status\",\"link\":\"master_telemetry\",\"connected\":%s,\"message\":\"%s\"}\n",
+                   connected ? "true" : "false",
+                   connected ? "Connected" : "Connection loss between Master and Telemetry");
+        }
+        return;
+    }
 
     if (strncmp(p, "LM1,", 4) != 0) { malformed++; return; }
     char *save = NULL;
@@ -246,7 +283,7 @@ static void process_payload(char *p, int rssi, int snr)
     for (uint32_t i = 0; i < count; ++i) {
         uint32_t x;
         if (!parse_u32(strtok_r(NULL, ",", &save), 16, &x) ||
-            x < TLM_ID_MIN || x > TLM_ID_MAX) { malformed++; return; }
+            !((x >= TLM_ID_MIN && x <= TLM_ID_MAX) || x == 0x50E)) { malformed++; return; }
         ids[i] = x;
         if (!parse_u32(strtok_r(NULL, ",", &save), 10, &x) || x != 8) { malformed++; return; }
         lens[i] = (uint8_t)x;
@@ -256,11 +293,18 @@ static void process_payload(char *p, int rssi, int snr)
 
     if (have_seq) {
         uint32_t delta = seq - last_seq;
-        if (delta == 0 || delta >= 0x80000000u) { duplicate_old++; return; }
-        if (delta > 1) packets_lost += delta - 1;
+        if (delta == 0 || delta >= 0x80000000u) {
+            if ((xTaskGetTickCount() - last_data_tick) <= pdMS_TO_TICKS(5000)) {
+                duplicate_old++;
+                return;
+            }
+            printf("{\"type\":\"link_status\",\"event\":\"sequence_resynchronized\"}\n");
+        } else if (delta > 1) packets_lost += delta - 1;
     }
     have_seq = true;
     last_seq = seq;
+    last_data_tick = xTaskGetTickCount();
+    mark_telemetry_received();
     packets_received++;
     rssi_sum += rssi;
     snr_sum += snr;
@@ -315,8 +359,20 @@ static void receive_task(void *arg)
     char line[LORA_LINE_MAX];
     size_t used = 0;
     uint8_t ch;
+    TickType_t started = xTaskGetTickCount();
+    bool initial_timeout_reported = false;
     while (1) {
         int got = uart_read_bytes(LORA_UART, &ch, 1, pdMS_TO_TICKS(100));
+        TickType_t now = xTaskGetTickCount();
+        if (telemetry_connected && (now - last_packet_tick) >= pdMS_TO_TICKS(TELEMETRY_TIMEOUT_MS)) {
+            telemetry_connected = false;
+            master_status_known = false;
+            printf("{\"type\":\"link_status\",\"link\":\"telemetry\",\"connected\":false,\"message\":\"Connection Lost\"}\n");
+        } else if (!telemetry_seen && !initial_timeout_reported &&
+                   (now - started) >= pdMS_TO_TICKS(TELEMETRY_TIMEOUT_MS)) {
+            printf("{\"type\":\"link_status\",\"link\":\"telemetry\",\"connected\":false,\"message\":\"Connection Lost\"}\n");
+            initial_timeout_reported = true;
+        }
         if (got <= 0) continue;
         if (ch == '\r') continue;
         if (ch == '\n') {

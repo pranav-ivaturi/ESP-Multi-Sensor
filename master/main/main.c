@@ -112,6 +112,11 @@ static const char *TAG = "MASTER";
 #define S4_ID_RTDS              0x400
 #define S4_ID_HALL              0x401
 
+/* Set both values above zero after determining them for the hardware. */
+#define BRAKE_DROP_THRESHOLD_PA 0
+#define BRAKE_DROP_WINDOW_MS    0
+#define BRAKE_EVENT_CAN_ID      0x50E
+
 
 /* ============================================================
  * CAN HANDLE
@@ -143,6 +148,18 @@ static esp_err_t transmit_frame(uint32_t id, const uint8_t data[8])
     return err;
 }
 
+/* Independent of slave sensor traffic, so Telemetry can monitor Master. */
+static void master_heartbeat_task(void *arg)
+{
+    (void)arg;
+    const uint8_t heartbeat[8] = {'M', 'S', 'T', '1', 0, 0, 0, 0};
+    while (1) {
+        if (transmit_frame(0x50D, heartbeat) != ESP_OK)
+            ESP_LOGW(TAG, "Master heartbeat transmission failed");
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
 
 /* ============================================================
  * RECEIVED FRAME STRUCTURE
@@ -156,6 +173,7 @@ typedef struct
     uint32_t id;
     uint8_t data[CAN_FRAME_LENGTH];
     uint8_t length;
+    TickType_t received_tick;
 
 } can_rx_message_t;
 
@@ -177,6 +195,7 @@ static volatile bool slave1_seen, slave2_seen, slave3_seen, slave4_seen;
 
 static uint32_t master_tlm_tx_ok = 0;
 static uint32_t master_tlm_tx_fail = 0;
+static volatile uint32_t master_rx_drops = 0;
 
 /* Relay stays OFF until a valid, fresh command is received from Telemetry. */
 static bool relay_requested = false;
@@ -215,6 +234,55 @@ static uint32_t read_be32(
         ((uint32_t)data[1] << 16) |
         ((uint32_t)data[2] << 8)  |
         ((uint32_t)data[3]);
+}
+
+/* Detect a fall from the highest valid pressure seen within the window.
+ * The event is latched until Master restarts; it is not a release indication. */
+static void check_brake_pressure(const can_rx_message_t *message)
+{
+    static bool have_baseline, latched, have_sequence;
+    static uint16_t last_sequence;
+    static int32_t baseline;
+    static TickType_t baseline_tick;
+    if (BRAKE_DROP_THRESHOLD_PA <= 0 || BRAKE_DROP_WINDOW_MS <= 0) return;
+    TickType_t window = pdMS_TO_TICKS(BRAKE_DROP_WINDOW_MS);
+    if (window == 0 || message->length != CAN_FRAME_LENGTH ||
+        !(message->data[4] & 1) ||
+        (xTaskGetTickCount() - message->received_tick) > window) {
+        have_baseline = false;
+        have_sequence = false;
+        return;
+    }
+    int32_t pressure = (int32_t)read_be32(message->data);
+    if (pressure < 0 || pressure > 1000000) {
+        have_baseline = false;
+        have_sequence = false;
+        return;
+    }
+    uint16_t sequence = read_be16(&message->data[5]);
+    if (have_sequence) {
+        uint16_t delta = (uint16_t)(sequence - last_sequence);
+        if (delta == 0 || delta >= 0x8000) {
+            have_baseline = false;
+            have_sequence = false;
+            return;
+        }
+    }
+    last_sequence = sequence;
+    have_sequence = true;
+    TickType_t now = message->received_tick;
+    if (!have_baseline || (now - baseline_tick) > window || pressure > baseline) {
+        baseline = pressure;
+        baseline_tick = now;
+        have_baseline = true;
+    } else if (baseline - pressure >= BRAKE_DROP_THRESHOLD_PA) {
+        latched = true;
+    }
+    if (latched) {
+        const uint8_t event[8] = {'B', 'R', 'K', 1, 1, 0, 0, 0};
+        if (transmit_frame(BRAKE_EVENT_CAN_ID, event) != ESP_OK)
+            ESP_LOGW(TAG, "Brake pressure-drop event transmission failed");
+    }
 }
 
 static void write_be16(uint8_t *data, uint16_t value)
@@ -410,6 +478,7 @@ static bool can_rx_callback(
 
     message.length =
         CAN_FRAME_LENGTH;
+    message.received_tick = xTaskGetTickCountFromISR();
 
 
     /*
@@ -420,11 +489,11 @@ static bool can_rx_callback(
         pdFALSE;
 
 
-    xQueueSendFromISR(
+    if (xQueueSendFromISR(
         can_rx_queue,
         &message,
         &higher_priority_task_woken
-    );
+    ) != pdTRUE) master_rx_drops++;
 
 
     return (
@@ -673,6 +742,7 @@ static void process_can_message(
             slave4_seen = true;
 
             decode_slave4(message);
+            if (message->id == S4_ID_HALL) check_brake_pressure(message);
 
             break;
 
@@ -787,8 +857,8 @@ static void master_status_task(
             slave4_online ? "ONLINE" : "OFFLINE"
         );
 
-        ESP_LOGI(TAG, "MASTER TELEMETRY TX | OK=%" PRIu32 " FAIL=%" PRIu32,
-                 master_tlm_tx_ok, master_tlm_tx_fail);
+        ESP_LOGI(TAG, "MASTER TELEMETRY TX | OK=%" PRIu32 " FAIL=%" PRIu32 " RX drops=%" PRIu32,
+                 master_tlm_tx_ok, master_tlm_tx_fail, master_rx_drops);
 
         vTaskDelay(
             pdMS_TO_TICKS(1000)
@@ -854,28 +924,34 @@ void app_main(void)
      * Start CAN processing task.
      */
 
-    xTaskCreate(
+    if (xTaskCreate(
         can_processing_task,
         "can_processing",
         4096,
         NULL,
         10,
         NULL
-    );
+    ) != pdPASS) {
+        ESP_LOGE(TAG, "CAN processing task unavailable");
+        return;
+    }
 
 
     /*
      * Start Master status task.
      */
 
-    xTaskCreate(
+    if (xTaskCreate(
         master_status_task,
         "master_status",
         3072,
         NULL,
         5,
         NULL
-    );
+    ) != pdPASS) ESP_LOGE(TAG, "Master status task unavailable");
+
+    if (xTaskCreate(master_heartbeat_task, "master_heartbeat", 4096, NULL, 5, NULL) != pdPASS)
+        ESP_LOGE(TAG, "Master heartbeat task unavailable");
 
     /* Slave 2 no longer controls a relay; do not transmit relay commands. */
 
