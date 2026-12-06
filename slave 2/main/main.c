@@ -1,4 +1,4 @@
-/* Slave 2: one VL53L4CD, PT100 #2, ICM-42688-P and CAN. */
+/* Slave 2: one VL53L4CD, PT100 #2, BNO055 and CAN. */
 
 #include <stdio.h>
 #include <stdint.h>
@@ -109,7 +109,7 @@ esp_err_t vl53l4cd_read_distance_mm(vl53l4cd_t *sensor,
 #define VL53L4CD_TIMING_BUDGET_US               50000U
 
 /* 0x002D through 0x0087. Fast-mode-plus is disabled because Slave 2 runs
- * the shared LiDAR/IMU bus at 400 kHz. */
+ * the shared LiDAR/IMU bus. */
 static const uint8_t default_configuration[VL53L4CD_CONFIGURATION_SIZE] = {
     0x00, 0x00, 0x00, 0x11, 0x02, 0x00, 0x02, 0x08, 0x00, 0x08,
     0x10, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x0F,
@@ -382,11 +382,11 @@ static const char *TAG = "SLAVE_2";
 #define I2C_SDA_GPIO            GPIO_NUM_21
 #define I2C_SCL_GPIO            GPIO_NUM_22
 
-#define I2C_FREQUENCY           400000
+#define I2C_FREQUENCY           100000
 #define I2C_TIMEOUT_MS          100
 
 #define LIDAR_DEFAULT_ADDRESS 0x29
-#define IMU_ADDRESS 0x68
+#define IMU_ADDRESS 0x28
 #define SPI_BUS SPI2_HOST
 #define RTD_REF_OHMS 430.0f
 #define RTD_NOMINAL_OHMS 100.0f
@@ -462,11 +462,21 @@ static void init_lidars(void)
 static void init_imu(void)
 {
     esp_err_t err = add_i2c(IMU_ADDRESS, &imu_dev);
-    uint8_t reg = 0x75, id = 0;
+    vTaskDelay(pdMS_TO_TICKS(700));
+    uint8_t reg = 0x00, id = 0;
     if (err == ESP_OK) err = i2c_master_transmit_receive(imu_dev, &reg, 1, &id, 1, I2C_TIMEOUT_MS);
-    if (err == ESP_OK && id != 0x47) err = ESP_ERR_INVALID_RESPONSE;
-    uint8_t power[] = {0x4e, 0x0f};
+    if (err == ESP_OK && id != 0xA0) err = ESP_ERR_INVALID_RESPONSE;
+    uint8_t mode[] = {0x3d, 0x00};
+    if (err == ESP_OK) err = i2c_master_transmit(imu_dev, mode, sizeof(mode), I2C_TIMEOUT_MS);
+    vTaskDelay(pdMS_TO_TICKS(30));
+    uint8_t page[] = {0x07, 0x00};
+    uint8_t power[] = {0x3e, 0x00};
+    uint8_t units[] = {0x3b, 0x00};
+    if (err == ESP_OK) err = i2c_master_transmit(imu_dev, page, sizeof(page), I2C_TIMEOUT_MS);
     if (err == ESP_OK) err = i2c_master_transmit(imu_dev, power, sizeof(power), I2C_TIMEOUT_MS);
+    if (err == ESP_OK) err = i2c_master_transmit(imu_dev, units, sizeof(units), I2C_TIMEOUT_MS);
+    mode[1] = 0x05;
+    if (err == ESP_OK) err = i2c_master_transmit(imu_dev, mode, sizeof(mode), I2C_TIMEOUT_MS);
     imu_ready = err == ESP_OK;
     if (!imu_ready) ESP_LOGE(TAG, "IMU unavailable: %s (WHO_AM_I=0x%02x)", esp_err_to_name(err), id);
     else vTaskDelay(pdMS_TO_TICKS(50));
@@ -475,9 +485,12 @@ static void init_imu(void)
 static bool read_imu(int16_t values[6])
 {
     if (!imu_ready) return false;
-    uint8_t reg = 0x1f, data[12];
+    uint8_t reg = 0x08, data[18];
     if (i2c_master_transmit_receive(imu_dev, &reg, 1, data, sizeof(data), I2C_TIMEOUT_MS) != ESP_OK) return false;
-    for (int i = 0; i < 6; ++i) values[i] = (int16_t)(((uint16_t)data[2*i] << 8) | data[2*i+1]);
+    for (int i = 0; i < 6; ++i) {
+        int offset = i < 3 ? 2*i : 12 + 2*(i-3);
+        values[i] = (int16_t)((uint16_t)data[offset] | ((uint16_t)data[offset+1] << 8));
+    }
     return true;
 }
 

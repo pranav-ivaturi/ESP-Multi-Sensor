@@ -1,6 +1,6 @@
 # ESP Multi Sensor — Slave 2
 
-Slave 2 reads LiDAR #2 (VL53L4CD), PT100 #2 through a MAX31865, and one ICM-42688-P IMU. It does not control a relay.
+Slave 2 reads LiDAR #2 (VL53L4CD), PT100 #2 through a MAX31865, and one BNO055 IMU. It does not control a relay.
 
 ## Wiring
 
@@ -11,11 +11,9 @@ Slave 2 reads LiDAR #2 (VL53L4CD), PT100 #2 through a MAX31865, and one ICM-4268
 | PT100 #2 MAX31865 CS | 15 |
 | CAN transceiver TXD / RXD | 5 / 4 |
 
-The single LiDAR uses its default 7-bit address `0x29`; its XSHUT must be held enabled according to the breakout's specifications. The firmware does not drive XSHUT. The IMU uses `0x68` (AD0 low); adjust `IMU_ADDRESS` if its board selects `0x69`. Check the actual breakout pinouts and logic voltage. I²C pull-ups must be to a compatible 3.3 V rail.
+The LiDAR uses address `0x29`; its XSHUT must be enabled according to the breakout's specifications. The firmware does not drive XSHUT. Configure the BNO055 for I²C and address `0x28` (ADR low); its alternate address `0x29` conflicts with the LiDAR. Check breakout pinouts and logic voltage. I²C pull-ups must be to a compatible 3.3 V rail.
 
-For the pictured QCIoT-ICM42688P board, TDK specifies J3 jumpers 9–10, 11–12, 13–14 and 15–16 fitted for I²C, with 1–2, 3–4, 5–6 and 7–8 open. Verify address selection and connector orientation in the [TDK board manual](https://invensense.tdk.com/wp-content/uploads/2024/10/AN-000493-QCIoT-ICM42688P-Evaluation-Board-Manual-v1.0.pdf) before wiring.
-
-Use regulated, module-compatible supplies, a common ground and 3.3 V-safe ESP32 signals. MAX31865 code assumes 430 Ω reference resistors, PT100 probes, three-wire configuration and 50 Hz filtering. Match `RTD_REF_OHMS` and `RTD_THREE_WIRE` to the boards and probes. GPIO 15 is a boot-strapping pin. Use an external 3.3 V-logic CAN transceiver with correct bus termination.
+Use regulated, module-compatible supplies, a common ground and 3.3 V-safe ESP32 signals. MAX31865 code assumes a 430 Ω reference resistor, PT100 probe, three-wire configuration and 50 Hz filtering. Match `RTD_REF_OHMS` and `RTD_THREE_WIRE` to the board and probe. GPIO 15 is a boot-strapping pin; ensure the MAX31865 permits normal boot. Use an external 3.3 V-logic CAN transceiver with correct bus termination.
 
 ## CAN frames
 
@@ -28,7 +26,7 @@ Standard 11-bit IDs at 500 kbit/s; eight-byte payloads, big-endian. Use the matc
 | `0x203` | IMU raw signed X/Y/Z acceleration in bytes 0–5; validity bit 0 in byte 6; sequence low byte 7 |
 | `0x204` | IMU raw signed X/Y/Z rotation in bytes 0–5; validity bit 0 in byte 6; sequence low byte 7 |
 
-IMU values are raw sensor counts, not calibrated physical units. Status bits must be checked before using data. Successful SPI communication alone cannot prove a MAX31865 or probe is connected. Sensor initialization is not retried until restart. After a CAN transmission-completion timeout, further transmission is disabled until restart.
+The BNO055 runs in ACCGYRO mode. Acceleration uses 100 LSB per m/s² and gyroscope uses 16 LSB per degree/s; these scales differ from the previous IMU. Status bits must be checked before using data. Successful SPI communication alone cannot prove a MAX31865 or probe is connected. Sensor initialization is not retried until restart. After a CAN transmission-completion timeout, further transmission is disabled until restart.
 
 ## Build and test
 

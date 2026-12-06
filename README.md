@@ -16,7 +16,7 @@ An ESP-IDF CAN/TWAI sensor network for ESP32-WROOM-32 DevKits. Four sensor nodes
 
 ## Shared CAN standard
 
-Every CAN node uses 500 kbit/s, standard 11-bit Classical CAN frames, eight-byte payloads, GPIO 5 for TWAI TX and GPIO 4 for TWAI RX. Multi-byte fields are big-endian. An external 3.3 V-compatible CAN transceiver is required; connect all grounds and fit 120 Ω termination only at the two physical ends of the bus.
+Every CAN node uses 500 kbit/s, standard 11-bit Classical CAN frames and eight-byte payloads. TWAI TX is GPIO 5 and TWAI RX is GPIO 4 on every node. Multi-byte fields are big-endian. An external 3.3 V-compatible CAN transceiver is required; connect all grounds and fit 120 Ω termination only at the two physical ends of the bus.
 
 ## Build and flash
 
