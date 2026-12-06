@@ -13,7 +13,7 @@ Use common ground and a 3.3 V-compatible CAN transceiver. CAN frames are standar
 
 ## Wire-by-wire hardware guide
 
-Disconnect power before wiring. GPIO numbers refer to ESP32 GPIO labels. Check the actual transceiver and radio carrier pinouts, supply requirements and logic levels.
+Disconnect power before wiring. GPIO numbers refer to ESP32 GPIO labels. Check the CAN transceiver's pinout and supply requirements.
 
 | From | To | Purpose |
 | --- | --- | --- |
@@ -23,16 +23,24 @@ Disconnect power before wiring. GPIO numbers refer to ESP32 GPIO labels. Check t
 | CAN transceiver VCC | Supply specified for that transceiver | Power |
 | CAN transceiver CANH | Shared CAN bus CANH | CAN high |
 | CAN transceiver CANL | Shared CAN bus CANL | CAN low |
-| ESP32 GPIO 17 (UART TX) | Radio RX / RXD | Commands to radio |
-| Radio TX / TXD | ESP32 GPIO 16 (UART RX) | Responses from radio |
-| Radio GND | ESP32 GND and radio supply ground | Ground |
-| Radio VCC / supply pin | Correct regulated supply for the exact module/carrier | Radio power |
-| Radio antenna connector | Suitable antenna for the configured frequency | RF link |
 | ESP32 USB | Computer USB | Flashing and serial monitoring |
 
 Use a CAN transceiver with 3.3 V-compatible logic; set its mode/standby pins according to its documentation. Terminate the shared CAN pair with 120 Ω at each physical end only, accounting for any existing termination. The bus runs at 500 kbit/s.
 
-The radio UART is 9600 baud, with TX wired to RX in each direction. Verify 3.3 V-compatible UART levels and the radio carrier's power, reset and enable requirements, and attach an appropriate antenna before transmission. Configure Telemetry radio address 1 and Pilot address 2 with matching network, frequency and radio parameters. The application sends AT commands but does not establish all radio settings; verify the actual configuration on both radios. Its log mentions 865 MHz, which does not by itself configure or verify the radio frequency.
+### RYLR993_Lite LoRa wiring
+
+| RYLR993_Lite evaluation board | ESP32 connection | Purpose |
+| --- | --- | --- |
+| Pin 1 — VDD | Regulated 3.3 V | Radio power; never connect to 5 V |
+| Pin 2 — NRST | Leave unconnected | Optional active-low reset; firmware does not use it |
+| Pin 3 — RXD | GPIO 17 | ESP32 UART2 TX to radio RX |
+| Pin 4 — TXD | GPIO 16 | Radio TX to ESP32 UART2 RX |
+| Pin 5 — GND | GND | Common ground |
+| Antenna connector | Suitable antenna | Attach before transmission |
+
+The board accepts 3.0–3.6 V. Use a regulated 3.3 V supply capable of at least 200 mA; the radio draws approximately 140 mA transmitting at +22 dBm. The ESP32 and radio use 3.3 V UART logic. With the antenna connector at the top and the five-pin header on the left, pin 5 (GND) is uppermost and pin 1 (VDD) is lowermost. See the [REYAX datasheet](https://www.reyax.com/upload/products_download/download_file/RYLR993_Lite.pdf) for the board pin diagram and specifications.
+
+The firmware uses 9600 baud, 8 data bits, no parity, one stop bit and no hardware flow control. Configure Telemetry radio address 1 and Pilot address 2 with matching network, frequency and radio parameters. The application sends AT commands but does not establish all radio settings; verify the actual configuration on both radios. Its log mentions 865 MHz, which does not by itself configure or verify the radio frequency.
 
 ## Protocol
 
