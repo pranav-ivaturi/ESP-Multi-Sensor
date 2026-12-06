@@ -10,13 +10,14 @@ An ESP-IDF CAN/TWAI sensor network for ESP32-WROOM-32 DevKits. Four sensor nodes
 | `slave 2` | LiDAR #2, PT100 #2, IMU | `0x200`, `0x201`, `0x203`, `0x204` |
 | `slave 3` | PT100 #3 and #4, Hall #2 | `0x300`–`0x302` |
 | `slave 4` | PT100 #5 and #6, pressure sensor | `0x400`–`0x401` |
-| `master` | Decodes node frames, logs them, republishes telemetry | `0x500`–`0x509`, `0x50B`–`0x50C` (`0x50A` inactive) |
-| `telemetry` | CAN/LoRa bridge | receives `0x500`–`0x50C` |
+| `master` | Decodes node frames, monitors faults, republishes telemetry | `0x500`–`0x509`, `0x50B`–`0x50E`, `0x510`, `0x512`–`0x513` (`0x50A` inactive) |
+| `telemetry` | CAN/LoRa bridge | receives selected Master IDs including `0x512`–`0x513` |
 | `pilot` | LoRa receiver and USB-serial telemetry output | LoRa peer address `2` |
+| `BMS` | TOPBMS CAN receiver/controller | extended `0xF5` / `0xF4`; 250 kbit/s |
 
 ## Shared CAN standard
 
-Every CAN node uses 500 kbit/s, standard 11-bit Classical CAN frames and eight-byte payloads. TWAI TX is GPIO 5 and TWAI RX is GPIO 4 on every node. Multi-byte fields are big-endian. An external 3.3 V-compatible CAN transceiver is required; connect all grounds and fit 120 Ω termination only at the two physical ends of the bus.
+The sensor-network CAN nodes use 250 kbit/s, standard 11-bit Classical CAN frames and eight-byte payloads. TWAI TX is GPIO 5 and TWAI RX is GPIO 4 on those nodes. Multi-byte fields are big-endian. An external 3.3 V-compatible CAN transceiver is required; connect all grounds and fit 120 Ω termination only at the two physical ends of the bus. The [BMS project](BMS/README.md) also uses 250 kbit/s but retains its TOPBMS extended IDs and GPIO 21/22. Confirm the TOPBMS itself supports and is configured for 250 kbit/s before connecting it to the shared bus. Master republishes selected BMS groups for Telemetry and Pilot.
 
 ## Build and flash
 
@@ -30,7 +31,7 @@ idf.py -p COMx flash monitor
 
 Replace `COMx` with the board's serial port. Use `Ctrl + ]` to leave the monitor. A successful build does not constitute hardware or end-to-end network validation.
 
-Relay control is disabled in the current firmware: Slave 2 has no relay implementation, the Pilot reports relay control as unavailable, Telemetry ignores incoming relay packets, and the Master does not start its legacy relay-command task. The sources retain some inactive relay parsing/helper code and reserved IDs (`0x50A`, `0x600`, `0x610`); these are not an operational control path.
+The Master provides bench stop monitoring and an optional gate-driver relay output. Its relay GPIO defaults to -1 (unwired). Pilot sends stop and relay requests through Telemetry; Master reports stop status on `0x512` and relay status on `0x513`. The legacy Slave 2 relay path (`0x50A`, `0x600`, `0x610`) remains inactive. See the Master, Telemetry and Pilot READMEs for the protocol and bench limitations.
 
 Each node README documents its exact pins, protocol, and behavior.
 

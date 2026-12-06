@@ -399,7 +399,7 @@ static const char *TAG = "SLAVE_2";
 #define CAN_TX_GPIO             GPIO_NUM_5
 #define CAN_RX_GPIO             GPIO_NUM_4
 
-#define CAN_BITRATE             500000
+#define CAN_BITRATE             250000
 
 #define CAN_ID_TEMPERATURES     0x200
 #define CAN_ID_LIDAR            0x201

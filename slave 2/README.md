@@ -17,7 +17,7 @@ Use regulated, module-compatible supplies, a common ground and 3.3 V-safe ESP32 
 
 ## CAN frames
 
-Standard 11-bit IDs at 500 kbit/s; eight-byte payloads, big-endian. Use the matching Master, Telemetry and Pilot code from this revision.
+Standard 11-bit IDs at 250 kbit/s; eight-byte payloads, big-endian. Use the matching Master, Telemetry and Pilot code from this revision.
 
 | ID | Payload |
 | --- | --- |

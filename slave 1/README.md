@@ -1,6 +1,6 @@
 # ESP32 Slave 1
 
-Slave 1 reads one VL53L4CD distance sensor, one PT100 through a MAX31865, and one linear Hall sensor module. All three sensor drivers and CAN logic are contained in `main/main.c`. It sends three standard CAN frames at 500 kbit/s and prints readings over serial. The IMU and second PT100 are no longer used.
+Slave 1 reads one VL53L4CD distance sensor, one PT100 through a MAX31865, and one linear Hall sensor module. All three sensor drivers and CAN logic are contained in `main/main.c`. It sends three standard CAN frames at 250 kbit/s and prints readings over serial. The IMU and second PT100 are no longer used.
 
 ## Connections
 

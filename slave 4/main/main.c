@@ -10,7 +10,7 @@
  *   HK2016   -> ADC1 GPIO34
  *
  * COMMUNICATION:
- *   CAN / TWAI -> 500 kbps
+ *   CAN / TWAI -> 250 kbps
  *
  * CAN IDs:
  *   0x400 -> PT100 temperatures + status
@@ -167,7 +167,7 @@ static bool pressure_calibrated = false;
 #define CAN_TX_GPIO          GPIO_NUM_5
 #define CAN_RX_GPIO          GPIO_NUM_4
 
-#define CAN_BITRATE          500000
+#define CAN_BITRATE          250000
 
 #define CAN_ID_TEMPERATURE   0x400
 #define CAN_ID_PRESSURE      0x401
@@ -662,7 +662,7 @@ static bool init_can(void)
 
     ESP_LOGI(
         TAG,
-        "CAN initialized successfully at 500000 bps"
+        "CAN initialized successfully at 250000 bps"
     );
 
     return true;

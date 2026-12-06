@@ -111,7 +111,7 @@ static void init_halls(void)
 static bool init_can(void)
 {
     twai_onchip_node_config_t cfg = { .io_cfg.tx = CAN_TX, .io_cfg.rx = CAN_RX,
-                                      .bit_timing.bitrate = 500000, .tx_queue_depth = 4 };
+                                      .bit_timing.bitrate = 250000, .tx_queue_depth = 4 };
     esp_err_t err = twai_new_node_onchip(&cfg, &can);
     if (err == ESP_OK) err = twai_node_enable(can);
     if (err != ESP_OK) ESP_LOGE(TAG, "CAN unavailable: %s", esp_err_to_name(err));

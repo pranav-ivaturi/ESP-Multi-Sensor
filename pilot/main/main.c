@@ -20,6 +20,7 @@
 #define POD_ADDRESS 1
 #define TLM_ID_MIN 0x500
 #define TLM_ID_MAX 0x50C
+#define BMS_TELEMETRY_ID 0x510
 #define RELAY_HEARTBEAT_MS 250
 #define GUI_COMMAND_TIMEOUT_MS 1000
 #define TELEMETRY_TIMEOUT_MS 5000
@@ -38,6 +39,10 @@ static volatile bool gui_relay_requested;
 static volatile TickType_t gui_relay_last_command;
 static uint16_t gui_relay_sequence;
 static volatile bool relay_bridge_ready;
+static volatile TickType_t gate_status_tick;
+static volatile uint16_t pending_stop;
+static volatile bool force_relay_off;
+static portMUX_TYPE control_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static uint16_t crc16_ccitt_false(const uint8_t *p, size_t n)
 {
@@ -105,6 +110,22 @@ static void gui_relay_command_task(void *arg)
     (void)arg;
     char line[32];
     while (fgets(line, sizeof(line), stdin) != NULL) {
+        if (strncmp(line, "STOP,", 5) == 0) {
+            char *end = NULL;
+            unsigned long number = strtoul(line + 5, &end, 10);
+            if (number > 0 && number <= UINT16_MAX && (*end == '\n' || (*end == '\r' && end[1] == '\n'))) {
+                pending_stop = (uint16_t)number;
+                printf("{\"type\":\"stop_command\",\"request\":%lu,\"queued\":true}\n", number);
+            } else printf("{\"type\":\"stop_command\",\"queued\":false}\n");
+            continue;
+        }
+        if (strcmp(line, "RELAY,0\n") == 0 || strcmp(line, "RELAY,OFF\n") == 0) {
+            gui_relay_requested = false;
+            gui_relay_last_command = xTaskGetTickCount();
+            force_relay_off = true;
+            printf("{\"type\":\"relay_command\",\"accepted\":true,\"requested_on\":false}\n");
+            continue;
+        }
         if (!relay_bridge_ready) {
             printf("{\"type\":\"relay_command\",\"accepted\":false,\"reason\":\"relay_bridge_unavailable\"}\n");
             continue;
@@ -113,10 +134,6 @@ static void gui_relay_command_task(void *arg)
             gui_relay_requested = true;
             gui_relay_last_command = xTaskGetTickCount();
             printf("{\"type\":\"relay_command\",\"accepted\":true,\"requested_on\":true}\n");
-        } else if (strcmp(line, "RELAY,0\n") == 0 || strcmp(line, "RELAY,OFF\n") == 0) {
-            gui_relay_requested = false;
-            gui_relay_last_command = xTaskGetTickCount();
-            printf("{\"type\":\"relay_command\",\"accepted\":true,\"requested_on\":false}\n");
         } else {
             printf("{\"type\":\"relay_command\",\"accepted\":false}\n");
         }
@@ -130,12 +147,31 @@ static void relay_keepalive_task(void *arg)
         TickType_t now = xTaskGetTickCount();
         bool fresh = gui_relay_last_command != 0 &&
             (now - gui_relay_last_command) <= pdMS_TO_TICKS(GUI_COMMAND_TIMEOUT_MS);
-        bool requested = fresh && gui_relay_requested;
+        bool bridge_fresh = relay_bridge_ready && (now - gate_status_tick) < pdMS_TO_TICKS(5000);
+        bool requested = fresh && bridge_fresh && gui_relay_requested && !force_relay_off;
         if (!fresh && gui_relay_requested) {
             gui_relay_requested = false;
             printf("{\"type\":\"relay_command\",\"accepted\":false,\"reason\":\"gui_timeout\"}\n");
         }
-        send_relay_keepalive(requested, ++gui_relay_sequence);
+        uint16_t stop = pending_stop;
+        if (stop) {
+            char payload[48], command[80];
+            int used = snprintf(payload, sizeof(payload), "LE1,%u", stop);
+            if (used > 0 && used < (int)sizeof(payload)) {
+                uint16_t crc = crc16_ccitt_false((const uint8_t *)payload, (size_t)used);
+                int extra = snprintf(payload + used, sizeof(payload) - (size_t)used, "*%04X", crc);
+                if (extra > 0 && extra < (int)(sizeof(payload) - (size_t)used)) {
+                    int n = snprintf(command, sizeof(command), "AT+SEND=%d,%u,%s\r\n", POD_ADDRESS, (unsigned)strlen(payload), payload);
+                    if (n > 0 && n < (int)sizeof(command)) (void)uart_write_bytes(LORA_UART, command, n);
+                }
+            }
+        } else if (bridge_fresh || force_relay_off) {
+            portENTER_CRITICAL(&control_lock);
+            uint16_t sequence = ++gui_relay_sequence;
+            portEXIT_CRITICAL(&control_lock);
+            send_relay_keepalive(requested, sequence);
+            force_relay_off = false;
+        }
         vTaskDelay(pdMS_TO_TICKS(RELAY_HEARTBEAT_MS));
     }
 }
@@ -219,6 +255,30 @@ static void emit_sensor_json(uint32_t id, const uint8_t d[8])
         if (memcmp(d, "BRK\1\1\0\0\0", 8) == 0)
             printf("{\"type\":\"brake_event\",\"event\":\"pressure_drop_detected\",\"message\":\"Brakes applied (pressure drop detected)\"}\n");
         break;
+    case BMS_TELEMETRY_ID:
+        /* Keep all bytes and group identification; scaling remains unverified. */
+        printf("{\"type\":\"bms\",\"group\":%u,\"data\":\"", d[0]);
+        for (unsigned i = 0; i < 8; ++i) printf("%02X", d[i]);
+        printf("\"}\n");
+        break;
+    case 0x512:
+        if (d[0] == 2) {
+            printf("{\"type\":\"master_monitor\",\"version\":%u,\"faults\":%u,\"invalid_pt100\":%u,\"node_flags\":%u,\"sensor_flags\":%u,\"stop_request\":%u,\"event_sequence\":%u}\n",
+                   d[0], d[1], d[2], d[3], d[4], be16u(d + 5), d[7]);
+            if ((d[1] & 1) && pending_stop == be16u(d + 5)) pending_stop = 0;
+        }
+        break;
+    case 0x513:
+        if (memcmp(d, "GDS1", 4) == 0 && d[7] == 0) {
+            portENTER_CRITICAL(&control_lock);
+            uint16_t received = be16u(d + 4), delta = received - gui_relay_sequence;
+            if (!relay_bridge_ready || ((d[6] & 32) && delta && delta < 0x8000)) gui_relay_sequence = received;
+            gate_status_tick = xTaskGetTickCount();
+            relay_bridge_ready = true;
+            portEXIT_CRITICAL(&control_lock);
+            printf("{\"type\":\"gate_relay_status\",\"sequence\":%u,\"flags\":%u}\n", be16u(d + 4), d[6]);
+        }
+        break;
     default: break;
     }
 }
@@ -283,7 +343,7 @@ static void process_payload(char *p, int rssi, int snr)
     for (uint32_t i = 0; i < count; ++i) {
         uint32_t x;
         if (!parse_u32(strtok_r(NULL, ",", &save), 16, &x) ||
-            !((x >= TLM_ID_MIN && x <= TLM_ID_MAX) || x == 0x50E)) { malformed++; return; }
+            !((x >= TLM_ID_MIN && x <= TLM_ID_MAX) || x == 0x50E || x == BMS_TELEMETRY_ID || x == 0x512 || x == 0x513)) { malformed++; return; }
         ids[i] = x;
         if (!parse_u32(strtok_r(NULL, ",", &save), 10, &x) || x != 8) { malformed++; return; }
         lens[i] = (uint8_t)x;
@@ -398,6 +458,6 @@ void app_main(void)
     relay_bridge_ready = false;
     if (xTaskCreate(gui_relay_command_task, "gui_relay", 4096, NULL, 8, NULL) != pdPASS)
         printf("{\"type\":\"status\",\"relay_bridge\":\"DISCONNECTED\",\"reason\":\"task\"}\n");
-    else
-        printf("{\"type\":\"status\",\"relay_bridge\":\"DISCONNECTED\",\"reason\":\"relay_removed\"}\n");
+    if (xTaskCreate(relay_keepalive_task, "control_tx", 4096, NULL, 8, NULL) != pdPASS)
+        printf("{\"type\":\"status\",\"relay_bridge\":\"DISCONNECTED\",\"reason\":\"tx_task\"}\n");
 }

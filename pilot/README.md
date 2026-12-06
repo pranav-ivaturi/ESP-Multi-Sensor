@@ -27,7 +27,9 @@ TX connects to RX in each direction. Confirm the radio supply and UART logic lev
 
 ## Protocol and control
 
-Incoming packets must use the `LM1` telemetry or `LS1` link-status format and a valid CRC-16/CCITT-FALSE checksum. The Pilot accepts Master telemetry IDs `0x500`–`0x50C` and emits received telemetry and link diagnostics as JSON on its serial console.
+Incoming packets must use the `LM1` telemetry or `LS1` link-status format and a valid CRC-16/CCITT-FALSE checksum. The Pilot accepts Master telemetry IDs `0x500`–`0x50C`, `0x50E`, `0x510`, `0x512` and `0x513`, and emits received telemetry and link diagnostics as JSON on its serial console.
+
+For each BMS frame, Pilot emits a `can_frame` and a `bms` object such as `{"type":"bms","group":3,"data":"0300000000000000"}`. `group` is the first byte as a decimal number and `data` contains all eight bytes as hexadecimal. These are raw protocol values; the source scaling and status interpretation are not yet verified. Master rate-limits each group to one frame per second and the LoRa link does not guarantee delivery. No freshness or fault-free state can be inferred from a previously received frame.
 
 For the GUI, `link_status` events with `link` equal to `master_telemetry` report `connected` and a message when the Master heartbeat is lost or restored. Events with `link` equal to `telemetry` report the separate Pilot-to-Telemetry link; after this link is lost, the previous Master status is stale until a fresh status arrives. Pilot reports `Connection Lost` after five seconds without a valid Telemetry packet. The GUI must consume these events to display the state.
 
@@ -37,7 +39,9 @@ Pilot normally rejects duplicate or older packet sequences. After more than five
 
 Consumers must check validity before using sensor values. Slave 4 pressure JSON includes `pressure_bar` (null when invalid) and `pressure_pa` for compatibility; its validity depends on ADC calibration and the sensor voltage range. Slave 1 Hall and PT100 validity bits are in the separate `slave1_status` message; Slave 4 PT100 validity bits are in its `status` field. Slave 3's `slave3_status` JSON includes `simulation_flags` (bits 0 and 1 for its two PT100 channels). When simulation is enabled, those CAN temperature fields are marked invalid, even though the slave logs simulated temperatures locally.
 
-Slave 2 relay control has been removed. Relay requests are rejected and no relay keepalives are sent.
+The Master monitor frame `0x512` produces `master_monitor` JSON with raw fault, validity and freshness masks, last stop request and event sequence. `0x513` produces `gate_relay_status` JSON with the last sequence and raw flags. See the Master README for the bit definitions. These report software state, not verified actuator feedback.
+
+For isolated bench testing, send `RELAY,1` or `RELAY,ON` on USB serial repeatedly at least once per second to request ON; send `RELAY,0` or `RELAY,OFF` for OFF. Pilot sends `LC1` control packets every 250 ms while it has recent gate status, and requests OFF when GUI commands expire. Local acceptance does not confirm Master receipt or relay operation. Send `STOP,<nonzero 1–65535>` to request a latched stop. Pilot repeats `LE1` until it receives a matching Master stop status; delivery is not guaranteed. A stop clears only when Master restarts. The relay output is disabled by default at the Master. Radio and CAN commands are unauthenticated and are intended for an isolated bench, not an operational emergency-stop system.
 
 ## Build and flash
 
@@ -49,4 +53,4 @@ idf.py -p COMx flash monitor
 
 Run in ESP-IDF v6 and replace `COMx` with the board port. Use `Ctrl + ]` to exit the monitor.
 
-The latest changes have not yet been build-verified: the local compiler failed its CMake test with Windows error 5. Validate reception and decoded values against the slave hardware after a successful build.
+The integrated firmware built with ESP-IDF 6.0.2 using `idf.py -B build-integration-check -D COMPONENTS=main build`. Validate reception, commands and decoded values on an isolated bench.

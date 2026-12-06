@@ -510,7 +510,7 @@ static float max31865_read_temperature(max31865_t *dev)
 /* ---------- CAN (TWAI) ---------- */
 #define CAN_TX_GPIO             GPIO_NUM_5
 #define CAN_RX_GPIO             GPIO_NUM_4
-#define CAN_BITRATE             500000
+#define CAN_BITRATE             250000
 
 #define CAN_ID_LIDAR        0x100
 #define CAN_ID_HALL    0x101

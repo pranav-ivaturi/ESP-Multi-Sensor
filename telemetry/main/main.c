@@ -19,14 +19,13 @@
 #define TAG "LOOPMIT_TELEMETRY"
 #define CAN_TX_GPIO GPIO_NUM_5
 #define CAN_RX_GPIO GPIO_NUM_4
-#define CAN_BITRATE 500000
+#define CAN_BITRATE 250000
 #define CAN_QUEUE_LEN 64
 #define CAN_DLEN 8
 #define TLM_ID_MIN 0x500
 #define TLM_ID_MAX 0x50C
-#define RELAY_COMMAND_CAN_ID 0x600
-#define RELAY_COMMAND_MAGIC 0xA5
-#define RELAY_COMMAND_TRAILER 0x5A
+#define BMS_TELEMETRY_ID 0x510
+#define RELAY_COMMAND_CAN_ID 0x602
 #define LORA_UART UART_NUM_2
 #define LORA_TX_GPIO GPIO_NUM_17
 #define LORA_RX_GPIO GPIO_NUM_16
@@ -50,15 +49,14 @@ static QueueHandle_t can_queue;
 static twai_node_handle_t can_node;
 static volatile uint32_t can_rx_count, can_queue_drops;
 static uint32_t radio_seq, radio_ok, radio_fail;
-static uint16_t last_relay_sequence;
-static bool have_relay_sequence;
 static bool lora_ready;
 static volatile TickType_t master_heartbeat_tick;
 static volatile bool master_heartbeat_seen;
 
 static bool is_master_telemetry_id(uint32_t id)
 {
-    return (id >= TLM_ID_MIN && id <= TLM_ID_MAX) || id == 0x50E;
+    return (id >= TLM_ID_MIN && id <= TLM_ID_MAX) || id == 0x50E ||
+           id == BMS_TELEMETRY_ID || id == 0x512 || id == 0x513;
 }
 
 static uint16_t crc16_ccitt_false(const uint8_t *p, size_t n)
@@ -70,13 +68,6 @@ static uint16_t crc16_ccitt_false(const uint8_t *p, size_t n)
             crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
     }
     return crc;
-}
-
-static uint8_t relay_command_checksum(const uint8_t data[8])
-{
-    uint8_t checksum = 0;
-    for (int i = 0; i < 6; ++i) checksum ^= data[i];
-    return checksum;
 }
 
 static bool parse_u32(const char *text, int base, uint32_t *value)
@@ -156,7 +147,7 @@ static bool can_init(void)
     if (err != ESP_OK) return false;
     err = twai_node_enable(can_node);
     if (err != ESP_OK) return false;
-    ESP_LOGI(TAG, "CAN bridge: %d bps, TX=%d RX=%d, Master IDs 0x500-0x50C",
+    ESP_LOGI(TAG, "CAN bridge: %d bps, TX=%d RX=%d, Master IDs 0x500-0x50C, 0x50E, 0x510, 0x512-0x513",
              CAN_BITRATE, CAN_TX_GPIO, CAN_RX_GPIO);
     return true;
 }
@@ -180,18 +171,17 @@ static bool lora_uart_init(void)
 }
 
 /* GUI/Pilot command: LC1,<sequence>,<0|1>*<CRC16>. Only LoRa source 2 is accepted. */
-static void forward_relay_command(uint16_t sequence, uint8_t requested_state)
+static void forward_control(uint32_t id, const char magic[4], uint16_t sequence, uint8_t state)
 {
     static uint8_t data[8];
     static twai_frame_t frame;
     static bool stalled;
-    if (stalled) return;
-    data[0] = RELAY_COMMAND_MAGIC; data[1] = requested_state;
-    data[4] = 'G'; data[5] = 'U'; data[7] = RELAY_COMMAND_TRAILER;
-    data[2] = (uint8_t)(sequence >> 8);
-    data[3] = (uint8_t)sequence;
-    data[6] = relay_command_checksum(data);
-    frame = (twai_frame_t){.header.id = RELAY_COMMAND_CAN_ID, .header.ide = false,
+    if (stalled || !can_node) return;
+    memcpy(data, magic, 4);
+    data[4] = (uint8_t)(sequence >> 8);
+    data[5] = (uint8_t)sequence;
+    data[6] = state; data[7] = 0;
+    frame = (twai_frame_t){.header.id = id, .header.ide = false,
                           .buffer = data, .buffer_len = sizeof(data)};
     esp_err_t err = twai_node_transmit(can_node, &frame, 20);
     if (err == ESP_OK) {
@@ -212,18 +202,14 @@ static void process_relay_payload(char *payload)
     *star = '\0';
     char *save = NULL;
     char *version = strtok_r(payload, ",", &save);
-    if (!version || strcmp(version, "LC1") != 0 ||
-        !parse_u32(strtok_r(NULL, ",", &save), 10, &sequence) || sequence > UINT16_MAX ||
-        !parse_u32(strtok_r(NULL, ",", &save), 10, &state) || state > 1 ||
-        strtok_r(NULL, ",", &save) != NULL)
-        return;
-    uint16_t seq16 = (uint16_t)sequence;
-    uint16_t delta = (uint16_t)(seq16 - last_relay_sequence);
-    if (have_relay_sequence && (delta == 0 || delta >= 0x8000))
-        return;
-    have_relay_sequence = true;
-    last_relay_sequence = seq16;
-    forward_relay_command(seq16, (uint8_t)state);
+    if (!version || !parse_u32(strtok_r(NULL, ",", &save), 10, &sequence) || sequence > UINT16_MAX) return;
+    if (strcmp(version, "LE1") == 0) {
+        if (sequence == 0 || strtok_r(NULL, ",", &save) != NULL) return;
+        forward_control(0x601, "EST1", (uint16_t)sequence, 0);
+    } else if (strcmp(version, "LC1") == 0) {
+        if (!parse_u32(strtok_r(NULL, ",", &save), 10, &state) || state > 1 || strtok_r(NULL, ",", &save) != NULL) return;
+        forward_control(RELAY_COMMAND_CAN_ID, "GDR1", (uint16_t)sequence, (uint8_t)state);
+    }
 }
 
 /* RYLR receive form: +RCV=<source>,<length>,<payload>,<rssi>,<snr>. */
@@ -254,7 +240,7 @@ static void lora_command_receive_task(void *arg)
             src != PILOT_ADDRESS || declared == 0 || declared >= sizeof(line)) continue;
         if (declared >= strlen(payload) || payload[declared] != ',') continue;
         payload[declared] = '\0';
-        ESP_LOGW(TAG, "Relay command ignored: Slave 2 relay removed");
+        process_relay_payload(payload);
     }
 }
 
@@ -380,5 +366,5 @@ void app_main(void)
     ESP_LOGW(TAG, "Pod RYLR993 address=1; Pilot address=2; band=865 MHz; match radio parameters");
     if (xTaskCreate(telemetry_task, "telemetry_task", 6144, NULL, 8, NULL) != pdPASS)
         ESP_LOGE(TAG, "Telemetry uplink DISCONNECTED: task unavailable");
-    ESP_LOGI(TAG, "Ready: CAN telemetry 0x500-0x50C%s", lora_ready ? " with LoRa uplink" : "; LoRa offline");
+    ESP_LOGI(TAG, "Ready: CAN telemetry 0x500-0x50C, 0x50E, 0x510, 0x512-0x513%s", lora_ready ? " with LoRa uplink" : "; LoRa offline");
 }

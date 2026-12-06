@@ -10,10 +10,10 @@
  *    Central CAN receiver for the ESP Multi Sensor system.
  *
  *  CAN
- *    Bitrate : 500 kbit/s
+ *    Bitrate : 250 kbit/s
  *    TX      : GPIO 5
  *    RX      : GPIO 4
- *    Format  : Standard 11-bit CAN
+ *    Format  : Standard 11-bit sensors and extended 29-bit BMS CAN
  *
  *  IMPORTANT
  *    All multi-byte sensor values use BIG-ENDIAN encoding.
@@ -46,6 +46,7 @@
 
 #include "esp_twai.h"
 #include "esp_twai_onchip.h"
+#include "monitor.h"
 
 
 /* ============================================================
@@ -62,11 +63,14 @@ static const char *TAG = "MASTER";
 #define CAN_TX_GPIO             GPIO_NUM_5
 #define CAN_RX_GPIO             GPIO_NUM_4
 
-#define CAN_BITRATE             500000
+#define CAN_BITRATE             250000
 
 #define CAN_RX_QUEUE_LENGTH     32
 
 #define CAN_FRAME_LENGTH        8
+#define BMS_DATA_ID             0xF5 /* extended TOPBMS frame */
+#define BMS_TELEMETRY_ID        0x510 /* standard Master frame */
+#define BMS_FORWARD_INTERVAL_MS 1000
 
 
 /* ============================================================
@@ -173,6 +177,7 @@ typedef struct
     uint32_t id;
     uint8_t data[CAN_FRAME_LENGTH];
     uint8_t length;
+    bool extended;
     TickType_t received_tick;
 
 } can_rx_message_t;
@@ -465,8 +470,10 @@ static bool can_rx_callback(
      * Save CAN identifier.
      */
 
-    if (frame.header.ide || frame.header.rtr || frame.header.dlc != CAN_FRAME_LENGTH)
+    if (frame.header.rtr || frame.header.fdf || frame.header.dlc != CAN_FRAME_LENGTH ||
+        (frame.header.ide && frame.header.id != BMS_DATA_ID))
         return false;
+    message.extended = frame.header.ide;
     message.id =
         frame.header.id;
 
@@ -676,6 +683,35 @@ static void process_can_message(
     const can_rx_message_t *message
 )
 {
+    if (!message->extended) {
+        monitor_receive(message->id, message->data, message->received_tick);
+        if (message->id == 0x601 || message->id == 0x602) return;
+    }
+    if (message->extended) {
+        if (message->data[0] == 0x03) monitor_bms_pack(message->received_tick);
+        /* Preserve the TOPBMS group byte and payload. Limit each supported
+         * group independently so bursts do not overwhelm the LoRa bridge. */
+        static const uint8_t groups[] = {0x03, 0x04, 0x06, 0x07, 0x54};
+        static TickType_t last_forward[sizeof(groups)];
+        static bool forwarded[sizeof(groups)];
+        for (size_t i = 0; i < sizeof(groups); ++i) {
+            if (message->data[0] != groups[i]) continue;
+            if (forwarded[i] && message->received_tick - last_forward[i] <
+                pdMS_TO_TICKS(BMS_FORWARD_INTERVAL_MS)) return;
+            esp_err_t err = transmit_frame(BMS_TELEMETRY_ID, message->data);
+            if (err == ESP_OK) {
+                forwarded[i] = true;
+                last_forward[i] = message->received_tick;
+                master_tlm_tx_ok++;
+                ESP_LOGI(TAG, "BMS group 0x%02X forwarded", groups[i]);
+            } else {
+                master_tlm_tx_fail++;
+                ESP_LOGW(TAG, "BMS group 0x%02X forwarding failed: %s", groups[i], esp_err_to_name(err));
+            }
+            return;
+        }
+        return;
+    }
     switch (message->id)
     {
         /*
@@ -792,7 +828,7 @@ static void can_processing_task(
             xQueueReceive(
                 can_rx_queue,
                 &message,
-                portMAX_DELAY
+                pdMS_TO_TICKS(20)
             ) == pdTRUE
         )
         {
@@ -800,6 +836,7 @@ static void can_processing_task(
                 &message
             );
         }
+        monitor_tick(xTaskGetTickCount());
     }
 }
 
@@ -873,6 +910,7 @@ static void master_status_task(
 
 void app_main(void)
 {
+    monitor_init(transmit_frame);
     ESP_LOGI(
         TAG,
         "================================================"
@@ -890,7 +928,7 @@ void app_main(void)
 
     ESP_LOGI(
         TAG,
-        "CAN bitrate : 500 kbit/s"
+        "CAN bitrate : 250 kbit/s"
     );
 
     ESP_LOGI(

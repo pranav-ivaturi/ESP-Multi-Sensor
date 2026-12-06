@@ -70,7 +70,7 @@ A reading is marked invalid if ADC calibration is unavailable or the reconstruct
 
 ## CAN frames
 
-When CAN is enabled, the code uses standard 11-bit IDs at 500 kbit/s. Frames contain eight bytes in big-endian order.
+When CAN is enabled, the code uses standard 11-bit IDs at 250 kbit/s. Frames contain eight bytes in big-endian order.
 
 | ID | Payload |
 | --- | --- |

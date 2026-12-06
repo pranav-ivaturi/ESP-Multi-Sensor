@@ -1,0 +1,46 @@
+menu "Pod master monitoring"
+config POD_STARTUP_GRACE_MS
+    int "Startup grace before sensor-loss checks (ms)"
+    range 1000 60000
+    default 8000
+config POD_MAX_SAMPLE_AGE_MS
+    int "Maximum sensor age (ms)"
+    range 1100 60000
+    default 3000
+config POD_LIM_PT100_MASK
+    hex "LIM PT100 channel mask (0 = unmapped)"
+    range 0x00 0x3F
+    default 0x00
+config POD_LIDAR_CLOSE_MM
+    int "LiDAR close threshold in mm (0 = disabled)"
+    range 0 4000
+    default 0
+config POD_IMU_ACCEL_AXIS_LIMIT
+    int "Acceleration axis limit, 0.01 m/s2 (0 = disabled)"
+    range 0 32767
+    default 0
+config POD_IMU_GYRO_AXIS_LIMIT
+    int "Gyro axis limit, 1/16 deg/s (0 = disabled)"
+    range 0 32767
+    default 0
+config POD_SDC_GPIO
+    int "SDC input GPIO (-1 = disabled)"
+    range -1 39
+    default -1
+config POD_SDC_HEALTHY_LEVEL
+    int "SDC healthy level"
+    range 0 1
+    default 1
+config POD_GATE_RELAY_GPIO
+    int "Gate relay output GPIO (-1 = disabled)"
+    range -1 33
+    default -1
+config POD_GATE_RELAY_ACTIVE_LEVEL
+    int "Relay energized level"
+    range 0 1
+    default 1
+config POD_GATE_RELAY_TIMEOUT_MS
+    int "Relay ON command expiry (ms)"
+    range 300 5000
+    default 1000
+endmenu

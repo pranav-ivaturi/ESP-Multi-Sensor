@@ -1,6 +1,7 @@
 # ESP-IDF build output
 build/
 **/build/
+**/build-integration-check/
 
 # VS Code
 .vscode/

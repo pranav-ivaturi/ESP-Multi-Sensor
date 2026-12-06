@@ -18,7 +18,7 @@ Power modules from a regulated 3.3 V supply with common ground; all ESP32 inputs
 
 ## CAN protocol
 
-Standard 11-bit IDs at 500 kbit/s; all frames contain eight bytes and multi-byte values are big-endian. Use the matching Master, Telemetry and Pilot code from this revision.
+Standard 11-bit IDs at 250 kbit/s; all frames contain eight bytes and multi-byte values are big-endian. Use the matching Master, Telemetry and Pilot code from this revision.
 
 | ID | Payload |
 | --- | --- |
