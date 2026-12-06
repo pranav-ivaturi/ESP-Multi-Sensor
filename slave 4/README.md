@@ -43,18 +43,24 @@ Sensor output ── 10 kΩ ──┬── ESP32 GPIO34
 
 Connect the sensor to its specified supply and connect sensor ground to ESP32 ground. Measure the divider midpoint before connecting GPIO34. Do not connect the sensor's 4.5 V output directly to an ESP32 GPIO.
 
-### MAX31865 and CAN connections for later
+### MAX31865 connections for later
 
-| Signal | ESP32 GPIO |
-| --- | --- |
-| PT100 #5: SCLK / MOSI / MISO / CS | 18 / 23 / 19 / 25 |
-| PT100 #6: SCLK / MOSI / MISO / CS | 14 / 13 / 27 / 26 |
-| Pressure divider output | 34, ADC1 channel 6 |
-| CAN transceiver TXD / RXD | 5 / 4 |
+| Module pin | SPI name in code | PT100 #5 ESP32 | PT100 #6 ESP32 |
+| --- | --- | --- | --- |
+| SCK | SCK / SCLK | GPIO18 | GPIO14 |
+| SDI | MOSI | GPIO23 | GPIO13 |
+| SDO | MISO | GPIO19 | GPIO27 |
+| CS | CS | GPIO25 | GPIO26 |
+| GND | Ground | GND | GND |
+| RDY | Data ready | Not connected | Not connected |
 
-Use 3.3 V-compatible MAX31865 signals and an external CAN transceiver. Check the transceiver's power, logic levels, enable pins and bus termination.
+The firmware polls the converters and does not use RDY. The module's VIN and 3V3 pins depend on the breakout design: check its documentation or schematic to identify the supply input and any regulator output before connecting power. Use 3.3 V-compatible signals and a common ground.
 
 The RTD calculation assumes PT100 probes and 430 Ω reference resistors. The current `MAX_CONFIG_VALUE` is `0xC1`, selecting 2-wire/4-wire mode. For 3-wire probes, the configuration and breakout-board jumpers must be changed to match the hardware.
+
+### CAN connections for later
+
+Connect the external CAN transceiver's TXD to GPIO5 and RXD to GPIO4. Check its power, logic levels, enable pins and bus termination.
 
 ## Pressure conversion
 
